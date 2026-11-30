@@ -2405,7 +2405,10 @@ def virtual_machines_view(request: HttpRequest) -> HttpResponse:
     search_query = _raw_param(request, "q") or ""
     sort_by = _param(request, "sort_by") or "cluster_name"
     sort_dir = _sort_direction(request)
-    
+    refresh = request.GET.get("refresh") == "1"
+    if refresh:
+        messages.success(request, "Virtual machines refreshed")
+
     all_vms: list[dict[str, Any]] = []
     
     try:
@@ -2498,6 +2501,8 @@ def virtual_machines_view(request: HttpRequest) -> HttpResponse:
     )
     
     base_params = {"q": search_query}
+    refresh_params = request.GET.copy()
+    refresh_params["refresh"] = "1"
     return render(
         request,
         "webui/virtual_machines_list.html",
@@ -2509,6 +2514,7 @@ def virtual_machines_view(request: HttpRequest) -> HttpResponse:
                 "sort_dir": sort_dir,
             },
             "sort_links": _sort_link_data(base_params, sort_by, sort_dir, ["cluster_name", "name", "vcpus", "memory_gb", "power_state", "guest_os"]),
+            "refresh_url": f"{request.path}?{refresh_params.urlencode()}",
         },
     )
 

@@ -235,43 +235,4 @@
     </div>
   </div>
 </div>
-<script>
-(function() {
-  const valuesEl = document.getElementById('hypervisor-filter-values');
-  const keySelect = document.getElementById('hypervisorFilterKey');
-  const valuesSelect = document.getElementById('hypervisorFilterValues');
-  const customInput = document.getElementById('hypervisorFilterCustomValue');
-  const addCustomBtn = document.getElementById('hypervisorFilterAddCustom');
-  if (!valuesEl || !keySelect || !valuesSelect || !customInput || !addCustomBtn) return;
-
-  const valuesByKey = JSON.parse(valuesEl.textContent || '{}');
-
-  function populateValues() {
-    valuesSelect.innerHTML = '';
-    (valuesByKey[keySelect.value] || []).forEach(function(value) {
-      const opt = document.createElement('option');
-      opt.value = value;
-      opt.textContent = value;
-      valuesSelect.appendChild(opt);
-    });
-  }
-
-  keySelect.addEventListener('change', populateValues);
-  populateValues();
-
-  addCustomBtn.addEventListener('click', function() {
-    const value = customInput.value.trim();
-    if (!value) return;
-    let opt = Array.from(valuesSelect.options).find(o => o.value === value);
-    if (!opt) {
-      opt = document.createElement('option');
-      opt.value = value;
-      opt.textContent = value;
-      valuesSelect.appendChild(opt);
-    }
-    opt.selected = true;
-    customInput.value = '';
-  });
-})();
-</script>
 {% endblock %}

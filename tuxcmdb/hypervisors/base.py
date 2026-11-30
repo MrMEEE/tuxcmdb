@@ -55,6 +55,63 @@ def normalize_power_state(raw: Any) -> str:
     return _POWER_STATE_ALIASES.get(text, text or "unknown")
 
 
+# Lets example/demo clusters (seeded with a *.example.test management_hostname,
+# .test being the IANA-reserved TLD for documentation/testing) show realistic
+# VMs with varied guest OSes without needing real hypervisor connectivity.
+_DEMO_HOSTNAME_SUFFIX = ".example.test"
+
+_DEMO_VMS: dict[str, list[dict[str, Any]]] = {
+    "vmware": [
+        {"uuid": "42010000-0000-0000-0000-000000000001", "name": "web-01", "vcpus": 2, "memory_gb": 4,
+         "power_state": "running", "guest_os": "Red Hat Enterprise Linux 9 (64-bit)"},
+        {"uuid": "42010000-0000-0000-0000-000000000002", "name": "web-02", "vcpus": 2, "memory_gb": 4,
+         "power_state": "running", "guest_os": "Red Hat Enterprise Linux 9 (64-bit)"},
+        {"uuid": "42010000-0000-0000-0000-000000000003", "name": "db-01", "vcpus": 4, "memory_gb": 16,
+         "power_state": "running", "guest_os": "Ubuntu Linux (64-bit)"},
+        {"uuid": "42010000-0000-0000-0000-000000000004", "name": "win-app-01", "vcpus": 4, "memory_gb": 8,
+         "power_state": "stopped", "guest_os": "Microsoft Windows Server 2022 (64-bit)"},
+        {"uuid": "42010000-0000-0000-0000-000000000005", "name": "backup-01", "vcpus": 1, "memory_gb": 2,
+         "power_state": "suspended", "guest_os": "Red Hat Enterprise Linux 8 (64-bit)"},
+    ],
+    "xenserver": [
+        {"uuid": "6b1f2e10-aaaa-4a11-8b11-000000000001", "name": "xen-web-01", "vcpus": 2, "memory_gb": 4,
+         "power_state": "running", "guest_os": "CentOS Stream 9"},
+        {"uuid": "6b1f2e10-aaaa-4a11-8b11-000000000002", "name": "xen-web-02", "vcpus": 2, "memory_gb": 4,
+         "power_state": "running", "guest_os": "CentOS Stream 9"},
+        {"uuid": "6b1f2e10-aaaa-4a11-8b11-000000000003", "name": "xen-app-01", "vcpus": 4, "memory_gb": 8,
+         "power_state": "running", "guest_os": "Debian GNU/Linux 12"},
+        {"uuid": "6b1f2e10-aaaa-4a11-8b11-000000000004", "name": "xen-win-01", "vcpus": 4, "memory_gb": 8,
+         "power_state": "stopped", "guest_os": "Windows Server 2019"},
+        {"uuid": "6b1f2e10-aaaa-4a11-8b11-000000000005", "name": "xen-test-01", "vcpus": 1, "memory_gb": 2,
+         "power_state": "paused", "guest_os": "Ubuntu 22.04.3 LTS"},
+    ],
+}
+_DEMO_CLUSTER_STATS: dict[str, dict[str, int]] = {
+    "vmware": {"cluster_cpus": 16, "cluster_memory_gb": 128},
+    "xenserver": {"cluster_cpus": 8, "cluster_memory_gb": 64},
+}
+
+
+def is_demo_hostname(hostname: str) -> bool:
+    return (hostname or "").strip().lower().endswith(_DEMO_HOSTNAME_SUFFIX)
+
+
+def demo_probe_result(cluster_type: str) -> dict[str, Any] | None:
+    normalized = normalize_cluster_type(cluster_type)
+    vms = _DEMO_VMS.get(normalized)
+    if vms is None:
+        return None
+    vms = [dict(vm) for vm in vms]
+    cluster_stats = _DEMO_CLUSTER_STATS.get(normalized, {"cluster_cpus": 0, "cluster_memory_gb": 0})
+    return {
+        "status": "reachable",
+        "vm_count": len(vms),
+        "cluster_cpus": cluster_stats["cluster_cpus"],
+        "cluster_memory_gb": cluster_stats["cluster_memory_gb"],
+        "vms": vms,
+    }
+
+
 def get_hypervisor_backend(cluster_type: str) -> HypervisorBackend:
     normalized = normalize_cluster_type(cluster_type)
     backend_cls = _BACKENDS.get(normalized)

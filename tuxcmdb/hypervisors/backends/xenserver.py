@@ -5,7 +5,7 @@ from xml.etree import ElementTree as ET
 
 import requests
 
-from ..base import HypervisorBackend, HypervisorProbeError, extract_stats, normalize_power_state, register_backend, _parse_string_payload
+from ..base import HypervisorBackend, HypervisorProbeError, demo_probe_result, extract_stats, is_demo_hostname, normalize_power_state, register_backend, _parse_string_payload
 
 
 def _coerce_stats_from_payload(payload: object) -> dict[str, object]:
@@ -113,6 +113,8 @@ class XenServerBackend(HypervisorBackend):
     label = "XenServer/XCP-ng"
 
     def probe_connection(self, *, hostname: str, username: str, password: str, verify_ssl: bool) -> dict[str, object]:
+        if is_demo_hostname(hostname):
+            return demo_probe_result(self.key)
         if not hostname:
             raise HypervisorProbeError("Management hostname is required")
         session = requests.Session()

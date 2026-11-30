@@ -1,6 +1,7 @@
 import unittest
 
-from tuxcmdb.hypervisors.base import extract_stats
+from tuxcmdb.hypervisors import probe_hypervisor_connection
+from tuxcmdb.hypervisors.base import demo_probe_result, extract_stats, is_demo_hostname
 from tuxcmdb.hypervisors.backends.xenserver import _extract_xmlrpc_result
 
 
@@ -81,6 +82,30 @@ class ExtractStatsTests(unittest.TestCase):
         }
 
         self.assertEqual(_extract_xmlrpc_result(payload), "OpaqueRef:abc123")
+
+
+class DemoHypervisorDataTests(unittest.TestCase):
+    def test_demo_hostnames_return_canned_vms_with_varied_guest_os(self):
+        for cluster_type, hostname in (
+            ("vmware", "vcenter.lab.example.test"),
+            ("xenserver", "xcp-ng.lab.example.test"),
+        ):
+            with self.subTest(cluster_type=cluster_type):
+                result = probe_hypervisor_connection(
+                    cluster_type=cluster_type, hostname=hostname, username="u", password="p", verify_ssl=False,
+                )
+                self.assertEqual(result["status"], "reachable")
+                self.assertGreater(result["vm_count"], 1)
+                guest_os_values = {vm["guest_os"] for vm in result["vms"]}
+                self.assertGreater(len(guest_os_values), 1)
+                self.assertTrue(all(vm["power_state"] for vm in result["vms"]))
+
+    def test_non_demo_hostnames_are_not_affected(self):
+        self.assertFalse(is_demo_hostname("vcenter.real.corp"))
+        self.assertFalse(is_demo_hostname(""))
+
+    def test_unsupported_cluster_type_has_no_demo_data(self):
+        self.assertIsNone(demo_probe_result("unknown-type"))
 
 
 if __name__ == "__main__":

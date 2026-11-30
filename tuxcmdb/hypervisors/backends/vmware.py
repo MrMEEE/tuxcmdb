@@ -6,7 +6,7 @@ from xml.sax.saxutils import escape
 
 import requests
 
-from ..base import HypervisorBackend, HypervisorProbeError, _coerce_int, normalize_power_state, register_backend
+from ..base import HypervisorBackend, HypervisorProbeError, _coerce_int, demo_probe_result, is_demo_hostname, normalize_power_state, register_backend
 
 # vCenter/ESXi only exposes /sdk as a SOAP (vim25) endpoint: it accepts POSTed
 # SOAP envelopes and returns 404/405 for plain GET requests (the latter is
@@ -197,6 +197,8 @@ class VMwareBackend(HypervisorBackend):
     label = "VMware"
 
     def probe_connection(self, *, hostname: str, username: str, password: str, verify_ssl: bool) -> dict[str, object]:
+        if is_demo_hostname(hostname):
+            return demo_probe_result(self.key)
         if not hostname:
             raise HypervisorProbeError("Management hostname is required")
         session = requests.Session()
