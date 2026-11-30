@@ -32,6 +32,12 @@ urlpatterns = [
     path("hypervisors/<int:cluster_id>/", views.hypervisor_detail_view, name="hypervisor-detail"),
     path("hypervisors/<int:cluster_id>/edit/", views.hypervisor_form_view, name="hypervisor-edit"),
     path("hypervisors/<int:cluster_id>/delete/", views.hypervisor_delete_view, name="hypervisor-delete"),
+    path("hypervisors/<int:cluster_id>/filters/add/", views.hypervisor_filter_create_view, name="hypervisor-filter-create"),
+    path(
+        "hypervisors/<int:cluster_id>/filters/<int:filter_id>/delete/",
+        views.hypervisor_filter_delete_view,
+        name="hypervisor-filter-delete",
+    ),
     path("virtual-machines/", views.virtual_machines_view, name="virtual-machines"),
     path("operatingsystems/", views.operatingsystems_view, name="operatingsystems"),
     path("operatingsystems/new/", views.operatingsystem_form_view, name="operatingsystem-create"),

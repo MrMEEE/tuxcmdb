@@ -62,6 +62,7 @@ class VMMatchingTests(unittest.TestCase):
                         {"name": "uuid", "value": reported}]}]
                     with patch.object(views, "get_hypervisor_cluster", return_value=cluster), \
                             patch.object(views, "list_hypervisor_clusters", return_value=[cluster]), \
+                            patch.object(views, "list_hypervisor_filters", return_value=[]), \
                             patch.object(views, "api_request", side_effect=lambda *a, **k:
                                          [cluster] if a[3] == "/v1/hypervisors" else assets), \
                             patch.object(views, "render") as render:

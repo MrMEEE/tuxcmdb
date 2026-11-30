@@ -6,7 +6,7 @@ from xml.sax.saxutils import escape
 
 import requests
 
-from ..base import HypervisorBackend, HypervisorProbeError, _coerce_int, register_backend
+from ..base import HypervisorBackend, HypervisorProbeError, _coerce_int, normalize_power_state, register_backend
 
 # vCenter/ESXi only exposes /sdk as a SOAP (vim25) endpoint: it accepts POSTed
 # SOAP envelopes and returns 404/405 for plain GET requests (the latter is
@@ -240,7 +240,7 @@ class VMwareBackend(HypervisorBackend):
                     property_collector_ref=property_collector_ref,
                     container_view_ref=vm_view_ref,
                     obj_type="VirtualMachine",
-                    path_set=["name", "config.uuid", "config.hardware.numCPU", "config.hardware.memoryMB"],
+                    path_set=["name", "config.uuid", "config.hardware.numCPU", "config.hardware.memoryMB", "runtime.powerState", "guest.guestFullName"],
                 ):
                     props = item["props"]
                     memory_mb = _coerce_int(props.get("config.hardware.memoryMB")) or 0
@@ -250,6 +250,8 @@ class VMwareBackend(HypervisorBackend):
                             "name": props.get("name") or item["moref"],
                             "vcpus": _coerce_int(props.get("config.hardware.numCPU")) or 0,
                             "memory_gb": round(memory_mb / 1024, 2) if memory_mb else 0,
+                            "power_state": normalize_power_state(props.get("runtime.powerState")),
+                            "guest_os": props.get("guest.guestFullName") or None,
                         }
                     )
 

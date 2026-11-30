@@ -35,6 +35,26 @@ def normalize_cluster_type(value: str) -> str:
     return (value or "").strip().lower()
 
 
+# Maps each backend's raw power-state vocabulary to a small shared set so VM
+# filters (and the webui's display) behave the same across hypervisor types.
+_POWER_STATE_ALIASES = {
+    "poweredon": "running",
+    "running": "running",
+    "on": "running",
+    "poweredoff": "stopped",
+    "halted": "stopped",
+    "off": "stopped",
+    "stopped": "stopped",
+    "suspended": "suspended",
+    "paused": "paused",
+}
+
+
+def normalize_power_state(raw: Any) -> str:
+    text = str(raw or "").strip().lower()
+    return _POWER_STATE_ALIASES.get(text, text or "unknown")
+
+
 def get_hypervisor_backend(cluster_type: str) -> HypervisorBackend:
     normalized = normalize_cluster_type(cluster_type)
     backend_cls = _BACKENDS.get(normalized)

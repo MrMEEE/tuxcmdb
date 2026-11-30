@@ -55,8 +55,10 @@ from .services import (
     authenticate_apiuser,
     create_apiuser,
     create_hypervisor_cluster,
+    create_hypervisor_filter,
     create_ldap_group_role_mapping,
     delete_hypervisor_cluster,
+    delete_hypervisor_filter,
     create_ldap_source,
     delete_apiuser,
     delete_ldap_group_role_mapping,
@@ -68,6 +70,7 @@ from .services import (
     list_audit_logs,
     list_apiusers,
     list_hypervisor_clusters,
+    list_hypervisor_filters,
     update_hypervisor_cluster,
     list_ldap_group_role_mappings,
     list_ldap_sources,
@@ -743,6 +746,42 @@ def _hypervisor_matches_logic_query(item: dict[str, Any], query: str) -> bool:
         return False
 
     return True
+
+
+_HYPERVISOR_FILTER_KEY_LABELS = {
+    "name": "Name",
+    "uuid": "UUID",
+    "vcpus": "vCPUs",
+    "memory_gb": "Memory (GB)",
+    "power_state": "Power state",
+    "guest_os": "Guest OS",
+}
+_HYPERVISOR_FILTER_EXCLUDED_KEYS = {"asset_id", "asset_name", "cluster_id", "cluster_name"}
+
+
+def _hypervisor_vm_filter_options(vms: list[dict[str, Any]]) -> tuple[list[dict[str, str]], dict[str, list[str]]]:
+    """Returns (available filter keys, distinct observed values per key) from the
+    VMs currently reported by the hypervisor, so the webui can offer them in the
+    filter form without hardcoding a fixed schema."""
+    keys_seen: list[str] = []
+    values_by_key: dict[str, set[str]] = {}
+    for vm in vms:
+        if not isinstance(vm, dict):
+            continue
+        for key, value in vm.items():
+            if key in _HYPERVISOR_FILTER_EXCLUDED_KEYS or value is None:
+                continue
+            if key not in values_by_key:
+                values_by_key[key] = set()
+                keys_seen.append(key)
+            values_by_key[key].add(str(value))
+
+    keys = [
+        {"key": key, "label": _HYPERVISOR_FILTER_KEY_LABELS.get(key, key.replace("_", " ").title())}
+        for key in keys_seen
+    ]
+    keys.sort(key=lambda item: item["label"])
+    return keys, {key: sorted(values) for key, values in values_by_key.items()}
 
 
 def _apiuser_matches_logic_query(item: Any, query: str) -> bool:
@@ -2209,7 +2248,14 @@ def hypervisor_detail_view(request: HttpRequest, cluster_id: int) -> HttpRespons
             if asset_info is not None:
                 vm["asset_id"] = asset_info["id"]
                 vm["asset_name"] = asset_info["name"]
-    
+
+    hypervisor_filters: list[dict[str, Any]] = []
+    try:
+        hypervisor_filters = list_hypervisor_filters(*_creds(request), cluster_id)
+    except ServiceError as exc:
+        messages.error(request, str(exc))
+    filter_keys, filter_values_by_key = _hypervisor_vm_filter_options(vms)
+
     return render(
         request,
         "webui/hypervisor_detail.html",
@@ -2221,6 +2267,9 @@ def hypervisor_detail_view(request: HttpRequest, cluster_id: int) -> HttpRespons
             "cluster_memory_gb": stats.get("cluster_memory_gb", 0),
             "vms": vms,
             "refresh": refresh,
+            "hypervisor_filters": hypervisor_filters,
+            "filter_keys": filter_keys,
+            "filter_values_by_key": filter_values_by_key,
         },
     )
 
@@ -2304,6 +2353,50 @@ def hypervisor_delete_view(request: HttpRequest, cluster_id: int) -> HttpRespons
     except ServiceError as exc:
         messages.error(request, str(exc))
     return redirect("hypervisors")
+
+
+@login_required
+def hypervisor_filter_create_view(request: HttpRequest, cluster_id: int) -> HttpResponse:
+    if request.method != "POST":
+        return redirect("hypervisor-detail", cluster_id=cluster_id)
+    if request.user.readonly:
+        messages.error(request, "This user has readonly access.")
+        return redirect("hypervisor-detail", cluster_id=cluster_id)
+
+    filter_type = (request.POST.get("filter_type") or "").strip()
+    key = (request.POST.get("key") or "").strip()
+    values = [value.strip() for value in request.POST.getlist("values") if value.strip()]
+    custom_value = (request.POST.get("custom_value") or "").strip()
+    if custom_value:
+        values.append(custom_value)
+
+    if not key or not values:
+        messages.error(request, "Key and at least one value are required.")
+        return redirect("hypervisor-detail", cluster_id=cluster_id)
+
+    try:
+        create_hypervisor_filter(*_creds(request), cluster_id, {
+            "filter_type": filter_type, "key": key, "values": values,
+        })
+        messages.success(request, "Filter added")
+    except ServiceError as exc:
+        messages.error(request, str(exc))
+    return redirect("hypervisor-detail", cluster_id=cluster_id)
+
+
+@login_required
+def hypervisor_filter_delete_view(request: HttpRequest, cluster_id: int, filter_id: int) -> HttpResponse:
+    if request.method != "POST":
+        return redirect("hypervisor-detail", cluster_id=cluster_id)
+    if request.user.readonly:
+        messages.error(request, "This user has readonly access.")
+        return redirect("hypervisor-detail", cluster_id=cluster_id)
+    try:
+        delete_hypervisor_filter(*_creds(request), cluster_id, filter_id)
+        messages.success(request, "Filter removed")
+    except ServiceError as exc:
+        messages.error(request, str(exc))
+    return redirect("hypervisor-detail", cluster_id=cluster_id)
 
 
 @login_required
@@ -2399,6 +2492,8 @@ def virtual_machines_view(request: HttpRequest) -> HttpResponse:
             "name": lambda item: str(item.get("name", "")).lower(),
             "vcpus": lambda item: int(item.get("vcpus", 0)),
             "memory_gb": lambda item: float(item.get("memory_gb", 0)),
+            "power_state": lambda item: str(item.get("power_state", "")).lower(),
+            "guest_os": lambda item: str(item.get("guest_os", "")).lower(),
         },
     )
     
@@ -2413,7 +2508,7 @@ def virtual_machines_view(request: HttpRequest) -> HttpResponse:
                 "sort_by": sort_by,
                 "sort_dir": sort_dir,
             },
-            "sort_links": _sort_link_data(base_params, sort_by, sort_dir, ["cluster_name", "name", "vcpus", "memory_gb"]),
+            "sort_links": _sort_link_data(base_params, sort_by, sort_dir, ["cluster_name", "name", "vcpus", "memory_gb", "power_state", "guest_os"]),
         },
     )
 

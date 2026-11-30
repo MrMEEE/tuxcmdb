@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import base64
 from datetime import datetime
+import fnmatch
 import getpass
 import hashlib
 import logging
@@ -86,6 +87,18 @@ hypervisor_clusters = Table(
     Column("password", Text, nullable=False),
     Column("attribute_id", Integer, ForeignKey("attributes.id", ondelete="SET NULL"), nullable=True),
     Column("verify_ssl", Boolean, nullable=False, server_default=text("true")),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("changed_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
+)
+
+hypervisor_filters = Table(
+    "hypervisor_filters",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("cluster_id", Integer, ForeignKey("hypervisor_clusters.id", ondelete="CASCADE"), nullable=False),
+    Column("filter_type", String(16), nullable=False),
+    Column("key", String(255), nullable=False),
+    Column("values_json", Text, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("changed_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
 )
@@ -565,6 +578,30 @@ class HypervisorClusterCreate(BaseModel):
 
 class HypervisorClusterUpdate(HypervisorClusterCreate):
     password: str | None = None
+
+
+class HypervisorFilterCreate(BaseModel):
+    filter_type: Literal["include", "exclude"]
+    key: str = Field(min_length=1, max_length=255)
+    values: list[str] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_values(self) -> "HypervisorFilterCreate":
+        cleaned = normalize_enum_values(self.values)
+        if not cleaned:
+            raise ValueError("At least one value is required")
+        self.values = cleaned
+        return self
+
+
+class HypervisorFilterOut(BaseModel):
+    id: int
+    cluster_id: int
+    filter_type: str
+    key: str
+    values: list[str]
+    created_at: datetime
+    changed_at: datetime
 
 
 class AssetCreate(BaseModel):
@@ -2007,6 +2044,45 @@ def to_datatype_out(row: Any) -> DatatypeOut:
     )
 
 
+def to_hypervisor_filter_out(row: Any) -> HypervisorFilterOut:
+    return HypervisorFilterOut(
+        id=row.id,
+        cluster_id=row.cluster_id,
+        filter_type=row.filter_type,
+        key=row.key,
+        values=aliases_from_db(row.values_json),
+        created_at=row.created_at,
+        changed_at=row.changed_at,
+    )
+
+
+def _vm_matches_hypervisor_filter(vm: dict[str, Any], key: str, patterns: list[str]) -> bool:
+    if key not in vm or vm[key] is None:
+        return False
+    vm_value = str(vm[key]).lower()
+    return any(fnmatch.fnmatch(vm_value, str(pattern).lower()) for pattern in patterns)
+
+
+def apply_hypervisor_vm_filters(vms: list[dict[str, Any]], filter_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Start from every VM, drop ones matched by an 'exclude' filter, then re-add any
+    that also match an 'include' filter (includes override excludes, not a whitelist)."""
+    excludes = [row for row in filter_rows if row["filter_type"] == "exclude"]
+    includes = [row for row in filter_rows if row["filter_type"] == "include"]
+    if not excludes and not includes:
+        return vms
+
+    kept: list[dict[str, Any]] = []
+    for vm in vms:
+        if not isinstance(vm, dict):
+            kept.append(vm)
+            continue
+        excluded = any(_vm_matches_hypervisor_filter(vm, row["key"], row["values"]) for row in excludes)
+        included = any(_vm_matches_hypervisor_filter(vm, row["key"], row["values"]) for row in includes)
+        if not excluded or included:
+            kept.append(vm)
+    return kept
+
+
 def normalize_enum_values(values: list[str]) -> list[str]:
     # Allowed values are free-form (spaces, punctuation, etc.); only collapse
     # whitespace runs and dedupe case-insensitively, keep the original casing.
@@ -2609,6 +2685,7 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
         engine,
         tables=[
             hypervisor_clusters,
+            hypervisor_filters,
             apiusers,
             datatypes,
             agent_attribute_errors,
@@ -3486,6 +3563,14 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
                 attribute_row = conn.execute(select(attributes.c.name).where(attributes.c.id == row.attribute_id)).scalar_one_or_none()
                 attribute_name = attribute_row
 
+            filter_rows = [
+                {"filter_type": filter_row.filter_type, "key": filter_row.key, "values": aliases_from_db(filter_row.values_json)}
+                for filter_row in conn.execute(
+                    select(hypervisor_filters.c.filter_type, hypervisor_filters.c.key, hypervisor_filters.c.values_json)
+                    .where(hypervisor_filters.c.cluster_id == cluster_id)
+                )
+            ]
+
             payload = {
                 "id": row.id,
                 "name": row.name,
@@ -3509,6 +3594,9 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
             )
         except HypervisorProbeError:
             probe_result = {"status": "unreachable", "vm_count": 0, "cluster_cpus": 0, "cluster_memory_gb": 0, "vms": []}
+        else:
+            probe_result["vms"] = apply_hypervisor_vm_filters(probe_result.get("vms") or [], filter_rows)
+            probe_result["vm_count"] = len(probe_result["vms"])
 
         payload["stats"] = probe_result
         return payload
@@ -3687,9 +3775,76 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
             row = conn.execute(select(hypervisor_clusters.c.id, hypervisor_clusters.c.name).where(hypervisor_clusters.c.id == cluster_id)).one_or_none()
             if row is None:
                 raise HTTPException(status_code=404, detail="Hypervisor cluster not found")
+            conn.execute(hypervisor_filters.delete().where(hypervisor_filters.c.cluster_id == cluster_id))
             conn.execute(hypervisor_clusters.delete().where(hypervisor_clusters.c.id == cluster_id))
             log_audit_entry(conn, _.username, "hypervisor_cluster", row.name, "delete")
         return MessageResponse(status="ok", message="Hypervisor cluster deleted")
+
+    @app.get("/v1/hypervisors/{cluster_id}/filters", response_model=list[HypervisorFilterOut])
+    def list_hypervisor_filters(cluster_id: int, _: AuthenticatedUser = Depends(authenticate)) -> list[HypervisorFilterOut]:
+        with engine.connect() as conn:
+            cluster_exists = conn.execute(select(hypervisor_clusters.c.id).where(hypervisor_clusters.c.id == cluster_id)).scalar_one_or_none()
+            if cluster_exists is None:
+                raise HTTPException(status_code=404, detail="Hypervisor cluster not found")
+            rows = conn.execute(
+                select(
+                    hypervisor_filters.c.id,
+                    hypervisor_filters.c.cluster_id,
+                    hypervisor_filters.c.filter_type,
+                    hypervisor_filters.c.key,
+                    hypervisor_filters.c.values_json,
+                    hypervisor_filters.c.created_at,
+                    hypervisor_filters.c.changed_at,
+                ).where(hypervisor_filters.c.cluster_id == cluster_id).order_by(hypervisor_filters.c.id)
+            ).all()
+        return [to_hypervisor_filter_out(row) for row in rows]
+
+    @app.post("/v1/hypervisors/{cluster_id}/filters", response_model=HypervisorFilterOut, status_code=status.HTTP_201_CREATED)
+    def create_hypervisor_filter(cluster_id: int, payload: HypervisorFilterCreate, _: AuthenticatedUser = Depends(require_write_access)) -> HypervisorFilterOut:
+        with engine.begin() as conn:
+            cluster_exists = conn.execute(select(hypervisor_clusters.c.id).where(hypervisor_clusters.c.id == cluster_id)).scalar_one_or_none()
+            if cluster_exists is None:
+                raise HTTPException(status_code=404, detail="Hypervisor cluster not found")
+
+            key = payload.key.strip()
+            insert_result = conn.execute(
+                hypervisor_filters.insert().values(
+                    cluster_id=cluster_id,
+                    filter_type=payload.filter_type,
+                    key=key,
+                    values_json=aliases_to_db(payload.values),
+                )
+            )
+            filter_id = insert_result.inserted_primary_key[0]
+            row = conn.execute(
+                select(
+                    hypervisor_filters.c.id,
+                    hypervisor_filters.c.cluster_id,
+                    hypervisor_filters.c.filter_type,
+                    hypervisor_filters.c.key,
+                    hypervisor_filters.c.values_json,
+                    hypervisor_filters.c.created_at,
+                    hypervisor_filters.c.changed_at,
+                ).where(hypervisor_filters.c.id == filter_id)
+            ).one()
+            log_audit_entry(
+                conn, _.username, "hypervisor_filter", f"{cluster_id}:{key}", "create",
+                {"filter_type": payload.filter_type, "key": key, "values": payload.values},
+            )
+        return to_hypervisor_filter_out(row)
+
+    @app.delete("/v1/hypervisors/{cluster_id}/filters/{filter_id}", response_model=MessageResponse)
+    def delete_hypervisor_filter(cluster_id: int, filter_id: int, _: AuthenticatedUser = Depends(require_write_access)) -> MessageResponse:
+        with engine.begin() as conn:
+            row = conn.execute(
+                select(hypervisor_filters.c.id, hypervisor_filters.c.key)
+                .where(hypervisor_filters.c.id == filter_id, hypervisor_filters.c.cluster_id == cluster_id)
+            ).one_or_none()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Hypervisor filter not found")
+            conn.execute(hypervisor_filters.delete().where(hypervisor_filters.c.id == filter_id))
+            log_audit_entry(conn, _.username, "hypervisor_filter", f"{cluster_id}:{row.key}", "delete")
+        return MessageResponse(status="ok", message="Hypervisor filter deleted")
 
     @app.get("/v1/datatypes/builtin-validators", response_model=list[str])
     def list_builtin_validators(_: AuthenticatedUser = Depends(authenticate)) -> list[str]:

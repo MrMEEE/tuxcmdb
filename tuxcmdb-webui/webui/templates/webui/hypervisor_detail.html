@@ -6,6 +6,9 @@
   <div class="card-header d-flex justify-content-between align-items-center py-2">
     <h5 class="mb-0">Cluster Details</h5>
     <div class="d-flex gap-2">
+      <button class="btn btn-default btn-sm" type="button" data-open-modal="hypervisorFiltersModal">
+        Filters{% if hypervisor_filters %} ({{ hypervisor_filters|length }}){% endif %}
+      </button>
       <a class="btn btn-default btn-sm" href="{% url 'hypervisor-detail' cluster.id %}?refresh=1">Refresh</a>
       <a class="btn btn-default btn-sm" href="{% url 'hypervisor-edit' cluster.id %}">Edit</a>
       <form method="post" action="{% url 'hypervisor-delete' cluster.id %}" class="inline-form">
@@ -62,6 +65,8 @@
             <th><button class="btn btn-link p-0 js-vm-sort" type="button" data-field="name">Name</button></th>
             <th><button class="btn btn-link p-0 js-vm-sort" type="button" data-field="vcpus">vCPUs</button></th>
             <th><button class="btn btn-link p-0 js-vm-sort" type="button" data-field="memory_gb">Memory (GB)</button></th>
+            <th><button class="btn btn-link p-0 js-vm-sort" type="button" data-field="power_state">Power State</button></th>
+            <th><button class="btn btn-link p-0 js-vm-sort" type="button" data-field="guest_os">Guest OS</button></th>
             <th><button class="btn btn-link p-0 js-vm-sort" type="button" data-field="uuid">UUID</button></th>
           </tr>
         </thead>
@@ -77,6 +82,14 @@
             </td>
             <td>{{ vm.vcpus }}</td>
             <td>{{ vm.memory_gb }}</td>
+            <td>
+              {% if vm.power_state %}
+              <span class="badge {% if vm.power_state == 'running' %}bg-success{% elif vm.power_state == 'stopped' %}bg-secondary{% else %}bg-warning text-dark{% endif %}">{{ vm.power_state }}</span>
+              {% else %}
+              <span class="text-muted">&ndash;</span>
+              {% endif %}
+            </td>
+            <td>{{ vm.guest_os|default:"" }}</td>
             <td><code class="text-break">{{ vm.uuid }}</code></td>
           </tr>
           {% endfor %}
@@ -122,6 +135,8 @@
               b.textContent = b.dataset.field.charAt(0).toUpperCase() + b.dataset.field.slice(1);
               if (b.dataset.field === 'memory_gb') b.textContent = 'Memory (GB)';
               if (b.dataset.field === 'vcpus') b.textContent = 'vCPUs';
+              if (b.dataset.field === 'power_state') b.textContent = 'Power State';
+              if (b.dataset.field === 'guest_os') b.textContent = 'Guest OS';
             });
             
             const indicator = sortState.ascending ? '▲' : '▼';
@@ -142,4 +157,121 @@
     {% endif %}
   </div>
 </div>
+
+<div id="hypervisorFiltersModal" class="tuxcmdb-modal-overlay" hidden>
+  <div class="tuxcmdb-modal" style="max-width:680px">
+    <div class="tuxcmdb-modal-header">
+      <h5>Hypervisor Filters</h5>
+      <button class="tuxcmdb-modal-close" data-close-modal="hypervisorFiltersModal" type="button">&times;</button>
+    </div>
+    <div class="tuxcmdb-modal-body">
+      <p class="text-muted small">
+        Controls which VMs from this hypervisor are shown (everywhere in the UI). By default all VMs are shown.
+        <strong>Exclude</strong> filters hide matching VMs. <strong>Include</strong> filters then force matching VMs
+        back in, even if an Exclude filter just hid them &mdash; an Include filter with no matching Exclude filter has
+        no effect. Values support wildcards, e.g. <code>win*</code>.
+      </p>
+      {% if hypervisor_filters %}
+      <table class="table table-sm mb-3">
+        <thead><tr><th>Type</th><th>Key</th><th>Values</th><th></th></tr></thead>
+        <tbody>
+          {% for filter in hypervisor_filters %}
+          <tr>
+            <td><span class="badge {% if filter.filter_type == 'exclude' %}bg-danger{% else %}bg-success{% endif %}">{{ filter.filter_type }}</span></td>
+            <td>{{ filter.key }}</td>
+            <td>{{ filter.values|join:", " }}</td>
+            <td>
+              <form method="post" action="{% url 'hypervisor-filter-delete' cluster.id filter.id %}" class="inline-form">
+                {% csrf_token %}
+                <button class="btn btn-xs btn-danger" type="submit">Remove</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="text-muted">No filters configured - showing all VMs.</p>
+      {% endif %}
+      <hr>
+      <form method="post" action="{% url 'hypervisor-filter-create' cluster.id %}" data-modal-id="hypervisorFiltersModal">
+        {% csrf_token %}
+        {{ filter_values_by_key|json_script:"hypervisor-filter-values" }}
+        <div class="row g-2">
+          <div class="col-md-3">
+            <label class="form-label">Type</label>
+            <select class="form-select" name="filter_type">
+              <option value="exclude">Exclude</option>
+              <option value="include">Include</option>
+            </select>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">Key</label>
+            <select class="form-select" name="key" id="hypervisorFilterKey">
+              <option value="">Select a key...</option>
+              {% for item in filter_keys %}
+              <option value="{{ item.key }}">{{ item.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-5">
+            <label class="form-label">Value(s)</label>
+            <select class="form-select" name="values" id="hypervisorFilterValues" multiple size="4"></select>
+          </div>
+        </div>
+        <div class="row g-2 mt-1">
+          <div class="col-md-8 offset-md-4">
+            <div class="input-group input-group-sm">
+              <input type="text" class="form-control" id="hypervisorFilterCustomValue" placeholder="Custom value (supports * wildcard)">
+              <button class="btn btn-default" type="button" id="hypervisorFilterAddCustom">Add</button>
+            </div>
+          </div>
+        </div>
+        <p class="modal-form-error mt-2" hidden></p>
+        <div class="tuxcmdb-modal-footer px-0">
+          <button class="btn btn-accent btn-sm" type="submit">Add Filter</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+<script>
+(function() {
+  const valuesEl = document.getElementById('hypervisor-filter-values');
+  const keySelect = document.getElementById('hypervisorFilterKey');
+  const valuesSelect = document.getElementById('hypervisorFilterValues');
+  const customInput = document.getElementById('hypervisorFilterCustomValue');
+  const addCustomBtn = document.getElementById('hypervisorFilterAddCustom');
+  if (!valuesEl || !keySelect || !valuesSelect || !customInput || !addCustomBtn) return;
+
+  const valuesByKey = JSON.parse(valuesEl.textContent || '{}');
+
+  function populateValues() {
+    valuesSelect.innerHTML = '';
+    (valuesByKey[keySelect.value] || []).forEach(function(value) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = value;
+      valuesSelect.appendChild(opt);
+    });
+  }
+
+  keySelect.addEventListener('change', populateValues);
+  populateValues();
+
+  addCustomBtn.addEventListener('click', function() {
+    const value = customInput.value.trim();
+    if (!value) return;
+    let opt = Array.from(valuesSelect.options).find(o => o.value === value);
+    if (!opt) {
+      opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = value;
+      valuesSelect.appendChild(opt);
+    }
+    opt.selected = true;
+    customInput.value = '';
+  });
+})();
+</script>
 {% endblock %}

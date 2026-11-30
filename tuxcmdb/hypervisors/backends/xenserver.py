@@ -5,7 +5,7 @@ from xml.etree import ElementTree as ET
 
 import requests
 
-from ..base import HypervisorBackend, HypervisorProbeError, extract_stats, register_backend, _parse_string_payload
+from ..base import HypervisorBackend, HypervisorProbeError, extract_stats, normalize_power_state, register_backend, _parse_string_payload
 
 
 def _coerce_stats_from_payload(payload: object) -> dict[str, object]:
@@ -84,6 +84,27 @@ def _xmlrpc_request(session: requests.Session, *, hostname: str, method: str, pa
     if result is None:
         raise HypervisorProbeError("Unable to parse XenServer/XCP-ng XML-RPC response")
     return result
+
+
+def _guest_os_from_metrics(session: requests.Session, *, hostname: str, verify_ssl: bool, session_ref: str, guest_metrics_ref: Any) -> str | None:
+    # Only populated while the guest's tools are installed and running; absent
+    # otherwise (commonly represented as the null opaque ref).
+    if not isinstance(guest_metrics_ref, str) or not guest_metrics_ref or guest_metrics_ref == "OpaqueRef:NULL":
+        return None
+    try:
+        metrics_record = _xmlrpc_request(
+            session, hostname=hostname, method="VM_guest_metrics.get_record",
+            params=[session_ref, guest_metrics_ref], verify_ssl=verify_ssl,
+        )
+    except HypervisorProbeError:
+        return None
+    if not isinstance(metrics_record, dict):
+        return None
+    os_version = metrics_record.get("os_version")
+    if not isinstance(os_version, dict):
+        return None
+    name = os_version.get("name") or os_version.get("name_str") or os_version.get("distro")
+    return str(name).strip() or None if name else None
 
 
 @register_backend
@@ -172,6 +193,11 @@ class XenServerBackend(HypervisorBackend):
                         "name": vm_name,
                         "vcpus": vm_vcpus,
                         "memory_gb": round(vm_memory_gb, 2),
+                        "power_state": normalize_power_state(vm_record.get("power_state")),
+                        "guest_os": _guest_os_from_metrics(
+                            session, hostname=hostname, verify_ssl=verify_ssl,
+                            session_ref=session_ref, guest_metrics_ref=vm_record.get("guest_metrics"),
+                        ),
                     })
                 except Exception:
                     continue

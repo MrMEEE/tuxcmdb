@@ -489,6 +489,21 @@ def delete_hypervisor_cluster(api_username: str, api_password: str, cluster_id: 
     api_request(api_username, api_password, "DELETE", f"/v1/hypervisors/{cluster_id}")
 
 
+def list_hypervisor_filters(api_username: str, api_password: str, cluster_id: int) -> list[dict[str, Any]]:
+    rows = api_request(api_username, api_password, "GET", f"/v1/hypervisors/{cluster_id}/filters")
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def create_hypervisor_filter(api_username: str, api_password: str, cluster_id: int, payload: dict[str, Any]) -> None:
+    api_request(api_username, api_password, "POST", f"/v1/hypervisors/{cluster_id}/filters", payload=payload)
+
+
+def delete_hypervisor_filter(api_username: str, api_password: str, cluster_id: int, filter_id: int) -> None:
+    api_request(api_username, api_password, "DELETE", f"/v1/hypervisors/{cluster_id}/filters/{filter_id}")
+
+
 def create_ldap_source(api_username: str, api_password: str, payload: dict[str, Any]) -> None:
     api_request(api_username, api_password, "POST", "/v1/ldap/sources", payload=payload)
 
