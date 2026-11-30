@@ -14,6 +14,39 @@ This first iteration contains:
 - A manage script (`tuxcmdb.py`) for setup and migrations.
 - A launcher script (`tuxcmdb-webui.py`) for starting, stopping, and restarting the Django web UI.
 
+## Screenshots
+
+<table>
+<tr>
+<td><img src="screenshots/01-login.png" width="420"><br><sub>Login</sub></td>
+<td><img src="screenshots/02-assets-list.png" width="420"><br><sub>Asset inventory</sub></td>
+</tr>
+<tr>
+<td><img src="screenshots/03-asset-detail.png" width="420"><br><sub>Asset detail &amp; assignments</sub></td>
+<td><img src="screenshots/04-attributes.png" width="420"><br><sub>Attributes</sub></td>
+</tr>
+<tr>
+<td><img src="screenshots/05-datatypes.png" width="420"><br><sub>Datatypes</sub></td>
+<td><img src="screenshots/06-operatingsystems.png" width="420"><br><sub>Operating systems</sub></td>
+</tr>
+<tr>
+<td><img src="screenshots/07-hypervisors-list.png" width="420"><br><sub>Hypervisor clusters</sub></td>
+<td><img src="screenshots/08-hypervisor-detail.png" width="420"><br><sub>Hypervisor detail (VMs, power state, guest OS)</sub></td>
+</tr>
+<tr>
+<td><img src="screenshots/09-hypervisor-filters-modal.png" width="420"><br><sub>Hypervisor VM include/exclude filters</sub></td>
+<td><img src="screenshots/10-virtual-machines.png" width="420"><br><sub>Unified virtual machines list</sub></td>
+</tr>
+<tr>
+<td><img src="screenshots/11-apiusers.png" width="420"><br><sub>API users</sub></td>
+<td><img src="screenshots/12-audit.png" width="420"><br><sub>Audit log</sub></td>
+</tr>
+<tr>
+<td><img src="screenshots/13-agents.png" width="420"><br><sub>Agent install/downloads</sub></td>
+<td></td>
+</tr>
+</table>
+
 ## Naming Choice
 
 Instead of `parameters`, this project uses `attributes`.

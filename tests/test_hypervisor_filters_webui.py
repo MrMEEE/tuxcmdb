@@ -62,7 +62,32 @@ class HypervisorFiltersWebuiTests(TestCase):
         html = response.content.decode()
         self.assertIn("Power State", html)
         self.assertIn("Guest OS", html)
+        self.assertIn("Mapped to Asset", html)
+        self.assertIn("Not mapped", html)
         self.assertIn("Microsoft Windows Server 2022", html)
+        self.assertIn("Export CSV", html)
+
+    def test_virtual_machines_list_renders_mapped_asset_link(self):
+        mapped_cluster = {**CLUSTER, "attribute_name": "uuid"}
+        assets = [{"id": 9, "assetname": "web-asset", "attributes": [{"name": "uuid", "value": "u1"}]}]
+        with patch.object(views, "get_hypervisor_cluster", return_value=mapped_cluster), \
+                patch.object(views, "api_request", side_effect=lambda *a, **k:
+                             [mapped_cluster] if a[3] == "/v1/hypervisors" else assets):
+            response = self.client.get("/virtual-machines/")
+        html = response.content.decode()
+        self.assertIn("web-asset", html)
+
+    def test_virtual_machines_export_returns_csv(self):
+        with patch.object(views, "get_hypervisor_cluster", return_value=CLUSTER), \
+                patch.object(views, "api_request", side_effect=lambda *a, **k: [CLUSTER] if a[3] == "/v1/hypervisors" else []):
+            response = self.client.get("/virtual-machines/export/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "text/csv")
+        self.assertIn("attachment;", response["Content-Disposition"])
+        body = response.content.decode()
+        self.assertIn("cluster,name,vcpus,memory_gb,mapped_asset,power_state,guest_os,uuid", body)
+        self.assertIn("web-01", body)
+        self.assertIn("win-01", body)
 
     def test_create_filter_view_calls_service_and_redirects(self):
         with patch.object(views, "create_hypervisor_filter") as create_mock:

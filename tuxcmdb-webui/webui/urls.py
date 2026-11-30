@@ -39,6 +39,7 @@ urlpatterns = [
         name="hypervisor-filter-delete",
     ),
     path("virtual-machines/", views.virtual_machines_view, name="virtual-machines"),
+    path("virtual-machines/export/", views.virtual_machines_export_view, name="virtual-machines-export"),
     path("operatingsystems/", views.operatingsystems_view, name="operatingsystems"),
     path("operatingsystems/new/", views.operatingsystem_form_view, name="operatingsystem-create"),
     path(

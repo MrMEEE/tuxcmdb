@@ -2399,18 +2399,22 @@ def hypervisor_filter_delete_view(request: HttpRequest, cluster_id: int, filter_
     return redirect("hypervisor-detail", cluster_id=cluster_id)
 
 
-@login_required
-def virtual_machines_view(request: HttpRequest) -> HttpResponse:
-    """Display all virtual machines from all hypervisors in a unified list."""
-    search_query = _raw_param(request, "q") or ""
-    sort_by = _param(request, "sort_by") or "cluster_name"
-    sort_dir = _sort_direction(request)
-    refresh = request.GET.get("refresh") == "1"
-    if refresh:
-        messages.success(request, "Virtual machines refreshed")
+def _vm_sort_key_map() -> dict[str, Any]:
+    return {
+        "cluster_name": lambda item: str(item.get("cluster_name", "")).lower(),
+        "name": lambda item: str(item.get("name", "")).lower(),
+        "vcpus": lambda item: int(item.get("vcpus", 0)),
+        "memory_gb": lambda item: float(item.get("memory_gb", 0)),
+        "mapped": lambda item: (1, str(item.get("asset_name", "")).lower()) if item.get("asset_id") else (0, ""),
+        "power_state": lambda item: str(item.get("power_state", "")).lower(),
+        "guest_os": lambda item: str(item.get("guest_os", "")).lower(),
+        "uuid": lambda item: str(item.get("uuid", "")).lower(),
+    }
 
+
+def _collect_virtual_machines(request: HttpRequest, search_query: str) -> list[dict[str, Any]]:
     all_vms: list[dict[str, Any]] = []
-    
+
     try:
         clusters = api_request(*_creds(request), "GET", "/v1/hypervisors")
         if isinstance(clusters, list):
@@ -2473,33 +2477,29 @@ def virtual_machines_view(request: HttpRequest) -> HttpResponse:
                         all_vms.append(vm_dict)
     except ServiceError as exc:
         messages.error(request, str(exc))
-    
-    # Filter VMs by search query
-    filtered_vms: list[dict[str, Any]] = []
+
+    if not search_query:
+        return all_vms
     search_lower = search_query.lower()
-    for vm in all_vms:
-        cluster_name = str(vm.get("cluster_name", "")).lower()
-        vm_name = str(vm.get("name", "")).lower()
-        if search_lower in cluster_name or search_lower in vm_name:
-            filtered_vms.append(vm)
-    
-    all_vms = filtered_vms if search_query else all_vms
-    
-    # Sort VMs
-    all_vms = _sort_items(
-        all_vms,
-        sort_by,
-        sort_dir,
-        {
-            "cluster_name": lambda item: str(item.get("cluster_name", "")).lower(),
-            "name": lambda item: str(item.get("name", "")).lower(),
-            "vcpus": lambda item: int(item.get("vcpus", 0)),
-            "memory_gb": lambda item: float(item.get("memory_gb", 0)),
-            "power_state": lambda item: str(item.get("power_state", "")).lower(),
-            "guest_os": lambda item: str(item.get("guest_os", "")).lower(),
-        },
-    )
-    
+    return [
+        vm for vm in all_vms
+        if search_lower in str(vm.get("cluster_name", "")).lower() or search_lower in str(vm.get("name", "")).lower()
+    ]
+
+
+@login_required
+def virtual_machines_view(request: HttpRequest) -> HttpResponse:
+    """Display all virtual machines from all hypervisors in a unified list."""
+    search_query = _raw_param(request, "q") or ""
+    sort_by = _param(request, "sort_by") or "cluster_name"
+    sort_dir = _sort_direction(request)
+    refresh = request.GET.get("refresh") == "1"
+    if refresh:
+        messages.success(request, "Virtual machines refreshed")
+
+    all_vms = _collect_virtual_machines(request, search_query)
+    all_vms = _sort_items(all_vms, sort_by, sort_dir, _vm_sort_key_map())
+
     base_params = {"q": search_query}
     refresh_params = request.GET.copy()
     refresh_params["refresh"] = "1"
@@ -2513,10 +2513,40 @@ def virtual_machines_view(request: HttpRequest) -> HttpResponse:
                 "sort_by": sort_by,
                 "sort_dir": sort_dir,
             },
-            "sort_links": _sort_link_data(base_params, sort_by, sort_dir, ["cluster_name", "name", "vcpus", "memory_gb", "power_state", "guest_os"]),
+            "sort_links": _sort_link_data(base_params, sort_by, sort_dir, ["cluster_name", "name", "vcpus", "memory_gb", "mapped", "power_state", "guest_os", "uuid"]),
             "refresh_url": f"{request.path}?{refresh_params.urlencode()}",
+            "export_url": f"{reverse('virtual-machines-export')}?{urlencode({'q': search_query, 'sort_by': sort_by, 'sort_dir': sort_dir})}",
         },
     )
+
+
+@login_required
+def virtual_machines_export_view(request: HttpRequest) -> HttpResponse:
+    search_query = _raw_param(request, "q") or ""
+    sort_by = _param(request, "sort_by") or "cluster_name"
+    sort_dir = _sort_direction(request)
+
+    vms = _collect_virtual_machines(request, search_query)
+    vms = _sort_items(vms, sort_by, sort_dir, _vm_sort_key_map())
+
+    header = ["cluster", "name", "vcpus", "memory_gb", "mapped_asset", "power_state", "guest_os", "uuid"]
+    rows = [
+        [
+            vm.get("cluster_name", ""),
+            vm.get("name", ""),
+            vm.get("vcpus", ""),
+            vm.get("memory_gb", ""),
+            vm.get("asset_name", "") if vm.get("asset_id") else "",
+            vm.get("power_state", "") or "",
+            vm.get("guest_os", "") or "",
+            vm.get("uuid", ""),
+        ]
+        for vm in vms
+        if isinstance(vm, dict)
+    ]
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    return _csv_export_response(header, rows, f"tuxcmdb-virtual-machines-{timestamp}.csv")
 
 
 @login_required

@@ -5,7 +5,10 @@
 <div class="card shadow-sm">
   <div class="card-header d-flex justify-content-between align-items-center py-2">
     <h5 class="mb-0">All Virtual Machines</h5>
-    <a class="btn btn-default btn-sm" href="{{ refresh_url }}">Refresh</a>
+    <div class="d-flex gap-2">
+      <a class="btn btn-default btn-sm" href="{{ export_url }}" download>Export CSV</a>
+      <a class="btn btn-default btn-sm" href="{{ refresh_url }}">Refresh</a>
+    </div>
   </div>
   <div class="card-body">
     <form id="vms-filters" method="get" class="row g-2 mb-3" data-auto-submit>
@@ -26,10 +29,10 @@
             <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="vms-filters" data-sort-field="{{ sort_links.name.field }}" data-sort-dir="{{ sort_links.name.next_dir }}">VM Name {{ sort_links.name.indicator }}</button></th>
             <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="vms-filters" data-sort-field="{{ sort_links.vcpus.field }}" data-sort-dir="{{ sort_links.vcpus.next_dir }}">vCPUs {{ sort_links.vcpus.indicator }}</button></th>
             <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="vms-filters" data-sort-field="{{ sort_links.memory_gb.field }}" data-sort-dir="{{ sort_links.memory_gb.next_dir }}">Memory (GB) {{ sort_links.memory_gb.indicator }}</button></th>
+            <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="vms-filters" data-sort-field="{{ sort_links.mapped.field }}" data-sort-dir="{{ sort_links.mapped.next_dir }}">Mapped to Asset {{ sort_links.mapped.indicator }}</button></th>
             <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="vms-filters" data-sort-field="{{ sort_links.power_state.field }}" data-sort-dir="{{ sort_links.power_state.next_dir }}">Power State {{ sort_links.power_state.indicator }}</button></th>
             <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="vms-filters" data-sort-field="{{ sort_links.guest_os.field }}" data-sort-dir="{{ sort_links.guest_os.next_dir }}">Guest OS {{ sort_links.guest_os.indicator }}</button></th>
-            <th>UUID</th>
-            <th></th>
+            <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="vms-filters" data-sort-field="{{ sort_links.uuid.field }}" data-sort-dir="{{ sort_links.uuid.next_dir }}">UUID {{ sort_links.uuid.indicator }}</button></th>
           </tr>
         </thead>
         <tbody>
@@ -46,6 +49,13 @@
             <td>{{ vm.vcpus }}</td>
             <td>{{ vm.memory_gb }}</td>
             <td>
+              {% if vm.asset_id %}
+              <a href="{% url 'asset-detail' vm.asset_id %}">{{ vm.asset_name }}</a>
+              {% else %}
+              <span class="badge bg-secondary-subtle text-body">Not mapped</span>
+              {% endif %}
+            </td>
+            <td>
               {% if vm.power_state %}
               <span class="badge {% if vm.power_state == 'running' %}bg-success{% elif vm.power_state == 'stopped' %}bg-secondary{% else %}bg-warning text-dark{% endif %}">{{ vm.power_state }}</span>
               {% else %}
@@ -54,7 +64,6 @@
             </td>
             <td>{{ vm.guest_os|default:"" }}</td>
             <td><code class="text-break">{{ vm.uuid }}</code></td>
-            <td></td>
           </tr>
           {% empty %}
           <tr><td colspan="8">No virtual machines found.</td></tr>
