@@ -173,10 +173,10 @@ class AgentReportTests(unittest.TestCase):
     def test_unexpected_validation_failure_still_rolls_back(self):
         original = api.validate_attribute_value
 
-        def validate(conn, datatype, value):
+        def validate(conn, datatype, value, **kwargs):
             if value == "server-error":
                 raise api.HTTPException(status_code=500, detail="Invalid validator configuration")
-            return original(conn, datatype, value)
+            return original(conn, datatype, value, **kwargs)
 
         with patch.object(api, "validate_attribute_value", side_effect=validate):
             response = self.report([

@@ -28,6 +28,28 @@ urlpatterns = [
     path("datatypes/", views.datatypes_view, name="datatypes"),
     path("datatypes/<int:datatype_id>/edit/", views.datatype_form_view, name="datatype-edit"),
     path("datatypes/<int:datatype_id>/delete/", views.datatype_delete_view, name="datatype-delete"),
+    path("external-datasources/", views.external_datasources_view, name="external-datasources"),
+    path("external-datasources/new/", views.external_datasource_form_view, name="external-datasource-create"),
+    path(
+        "external-datasources/<int:datasource_id>/edit/",
+        views.external_datasource_form_view,
+        name="external-datasource-edit",
+    ),
+    path(
+        "external-datasources/<int:datasource_id>/delete/",
+        views.external_datasource_delete_view,
+        name="external-datasource-delete",
+    ),
+    path(
+        "external-datasources/<int:datasource_id>/refresh/",
+        views.external_datasource_refresh_view,
+        name="external-datasource-refresh",
+    ),
+    path(
+        "external-datasources/ldap-attributes/",
+        views.external_datasource_ldap_attributes_view,
+        name="external-datasource-ldap-attributes",
+    ),
     path("hypervisors/", views.hypervisors_view, name="hypervisors"),
     path("hypervisors/<int:cluster_id>/", views.hypervisor_detail_view, name="hypervisor-detail"),
     path("hypervisors/<int:cluster_id>/edit/", views.hypervisor_form_view, name="hypervisor-edit"),

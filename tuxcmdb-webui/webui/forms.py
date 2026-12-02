@@ -88,6 +88,7 @@ class DatatypeForm(forms.Form):
         ("builtin", "Builtin validator"),
         ("regex", "Regex pattern"),
         ("allowed_values", "Allowed values list"),
+        ("external_datasource", "External datasource"),
     )
 
     name = forms.CharField(max_length=32, widget=forms.TextInput(attrs=TEXT_INPUT))
@@ -95,12 +96,15 @@ class DatatypeForm(forms.Form):
     validation_mode = forms.ChoiceField(choices=VALIDATION_MODE_CHOICES, initial="none", widget=forms.RadioSelect)
     builtin_validator = forms.ChoiceField(choices=(), required=False, widget=forms.Select(attrs=TEXT_INPUT))
     regex_pattern = forms.CharField(widget=forms.Textarea(attrs={**TEXTAREA_INPUT, "rows": 2}), required=False)
+    external_datasource_id = forms.ChoiceField(choices=(), required=False, widget=forms.Select(attrs=TEXT_INPUT))
 
-    def __init__(self, *args, builtin_validator_choices: list[str] | None = None, **kwargs):
+    def __init__(self, *args, builtin_validator_choices: list[str] | None = None,
+                 external_datasource_choices: list[tuple[str, str]] | None = None, **kwargs):
         super().__init__(*args, **kwargs)
         choices = [("", "None")]
         choices.extend((value, value) for value in (builtin_validator_choices or []))
         self.fields["builtin_validator"].choices = choices
+        self.fields["external_datasource_id"].choices = [("", "Select a datasource")] + (external_datasource_choices or [])
 
 
 class OperatingSystemForm(forms.Form):
@@ -163,6 +167,82 @@ class LDAPSourceForm(forms.Form):
     attr_last_name = forms.CharField(max_length=64, initial="sn", widget=forms.TextInput(attrs=TEXT_INPUT))
     attr_email = forms.CharField(max_length=64, initial="mail", widget=forms.TextInput(attrs=TEXT_INPUT))
     is_active = forms.BooleanField(required=False, initial=True)
+
+
+class ExternalDatasourceForm(forms.Form):
+    SOURCE_TYPE_CHOICES = (
+        ("url", "URL (returns a list of values)"),
+        ("file", "Local file"),
+        ("script", "Run script (python/bash)"),
+        ("ldap", "LDAP/AD attribute"),
+    )
+    SCRIPT_INTERPRETER_CHOICES = ((("python", "Python")), ("bash", "Bash"))
+    SCRIPT_MODE_CHOICES = (("inline", "Inline script"), ("file", "Script file path"))
+
+    name = forms.CharField(max_length=255, widget=forms.TextInput(attrs=TEXT_INPUT))
+    source_type = forms.ChoiceField(choices=SOURCE_TYPE_CHOICES, initial="url", widget=forms.RadioSelect)
+    cache_ttl_seconds = forms.IntegerField(min_value=0, initial=300, widget=forms.NumberInput(attrs=TEXT_INPUT))
+
+    url = forms.CharField(max_length=2048, required=False, widget=forms.TextInput(attrs=TEXT_INPUT))
+    verify_ssl = forms.BooleanField(required=False, initial=True)
+
+    file_path = forms.CharField(max_length=4096, required=False, widget=forms.TextInput(attrs=TEXT_INPUT))
+
+    script_interpreter = forms.ChoiceField(
+        choices=SCRIPT_INTERPRETER_CHOICES, required=False, initial="python", widget=forms.Select(attrs=TEXT_INPUT),
+    )
+    script_mode = forms.ChoiceField(
+        choices=SCRIPT_MODE_CHOICES, required=False, initial="inline", widget=forms.RadioSelect,
+    )
+    script_code = forms.CharField(required=False, widget=forms.Textarea(attrs={**TEXTAREA_INPUT, "rows": 6}))
+    script_path = forms.CharField(max_length=4096, required=False, widget=forms.TextInput(attrs=TEXT_INPUT))
+
+    ldap_source_id = forms.ChoiceField(choices=(), required=False, widget=forms.Select(attrs=TEXT_INPUT))
+    ldap_hostname = forms.CharField(max_length=255, required=False, widget=forms.TextInput(attrs=TEXT_INPUT))
+    ldap_port = forms.IntegerField(
+        min_value=1, max_value=65535, required=False, initial=389, widget=forms.NumberInput(attrs=TEXT_INPUT),
+    )
+    ldap_protocol = forms.ChoiceField(
+        choices=[("ldap", "ldap"), ("ldaps", "ldaps")], required=False, initial="ldap",
+        widget=forms.Select(attrs=TEXT_INPUT),
+    )
+    ldap_verify_certs = forms.BooleanField(required=False, initial=True)
+    ldap_bind_dn = forms.CharField(max_length=512, required=False, widget=forms.TextInput(attrs=TEXT_INPUT))
+    ldap_bind_password = forms.CharField(
+        required=False, widget=forms.PasswordInput(render_value=True, attrs=PASSWORD_INPUT),
+    )
+    ldap_base_dn = forms.CharField(max_length=512, required=False, widget=forms.TextInput(attrs=TEXT_INPUT))
+    ldap_filter = forms.CharField(
+        max_length=512, required=False, initial="(objectClass=person)", widget=forms.TextInput(attrs=TEXT_INPUT),
+    )
+    ldap_attribute = forms.CharField(
+        max_length=64, required=False, widget=forms.TextInput(attrs={**TEXT_INPUT, "list": "ldapAttributeOptions"}),
+    )
+
+    def __init__(self, *args, ldap_source_choices: list[tuple[str, str]] | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["ldap_source_id"].choices = [("", "Use custom credentials below")] + (ldap_source_choices or [])
+
+    def clean(self):
+        cleaned = super().clean()
+        source_type = cleaned.get("source_type")
+        if source_type == "url" and not (cleaned.get("url") or "").strip():
+            self.add_error("url", "URL is required")
+        elif source_type == "file" and not (cleaned.get("file_path") or "").strip():
+            self.add_error("file_path", "File path is required")
+        elif source_type == "script":
+            if cleaned.get("script_mode") == "inline" and not (cleaned.get("script_code") or "").strip():
+                self.add_error("script_code", "Script code is required")
+            elif cleaned.get("script_mode") == "file" and not (cleaned.get("script_path") or "").strip():
+                self.add_error("script_path", "Script path is required")
+        elif source_type == "ldap":
+            if not (cleaned.get("ldap_attribute") or "").strip():
+                self.add_error("ldap_attribute", "LDAP attribute is required")
+            if not cleaned.get("ldap_source_id") and not (
+                (cleaned.get("ldap_hostname") or "").strip() and (cleaned.get("ldap_base_dn") or "").strip()
+            ):
+                self.add_error("ldap_hostname", "Hostname and base DN are required unless an existing LDAP source is selected")
+        return cleaned
 
 
 class LDAPUserTestForm(forms.Form):

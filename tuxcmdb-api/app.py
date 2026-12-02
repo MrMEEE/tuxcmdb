@@ -17,7 +17,9 @@ from pathlib import Path
 import re
 import secrets
 import ssl
+import subprocess
 import sys
+import tempfile
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, status
@@ -54,6 +56,7 @@ from filtering import And as FilterAnd
 from filtering import FilterSyntaxError, Not as FilterNot, Or as FilterOr, Predicate, parse_filter
 from werkzeug.security import check_password_hash, generate_password_hash
 from cryptography.fernet import Fernet, InvalidToken
+import requests
 import uvicorn
 import yaml
 
@@ -188,6 +191,7 @@ datatypes = Table(
     Column("regex_pattern", Text, nullable=True),
     Column("builtin_validator", String(32), nullable=True),
     Column("allowed_values", Text, nullable=True),
+    Column("external_datasource_id", Integer, ForeignKey("external_datasources.id", ondelete="SET NULL"), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("changed_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
 )
@@ -271,6 +275,22 @@ ldap_group_role_mappings = Table(
     Column("group_name", String(512), nullable=False),
     Column("readonly", Boolean, nullable=False, server_default=text("true")),
     Column("is_active", Boolean, nullable=False, server_default=text("true")),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("changed_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
+)
+
+external_datasources = Table(
+    "external_datasources",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("name", String(255), nullable=False, unique=True),
+    Column("source_type", String(16), nullable=False),
+    # Type-specific fields (url/file/script/ldap, incl. any encrypted ldap bind password) as one JSON blob.
+    Column("config_json", Text, nullable=False),
+    Column("cache_ttl_seconds", Integer, nullable=False, server_default=text("300")),
+    Column("cached_values_json", Text, nullable=True),
+    Column("cached_at", DateTime(timezone=True), nullable=True),
+    Column("last_error", Text, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("changed_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
 )
@@ -546,6 +566,7 @@ class DatatypeOut(BaseModel):
     regex_pattern: str | None
     builtin_validator: str | None
     allowed_values: list[str] | None
+    external_datasource_id: int | None
     created_at: datetime
     changed_at: datetime
 
@@ -556,6 +577,7 @@ class DatatypeCreate(BaseModel):
     regex_pattern: str | None = None
     builtin_validator: str | None = Field(default=None, max_length=32)
     allowed_values: list[str] | None = None
+    external_datasource_id: int | None = None
 
 
 class DatatypeUpdate(BaseModel):
@@ -564,6 +586,98 @@ class DatatypeUpdate(BaseModel):
     regex_pattern: str | None = None
     builtin_validator: str | None = Field(default=None, max_length=32)
     allowed_values: list[str] | None = None
+    external_datasource_id: int | None = None
+
+
+EXTERNAL_DATASOURCE_TYPES = ("url", "file", "script", "ldap")
+
+
+class ExternalDatasourceCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    source_type: Literal["url", "file", "script", "ldap"]
+    cache_ttl_seconds: int = Field(default=300, ge=0)
+
+    url: str | None = Field(default=None, max_length=2048)
+    verify_ssl: bool = True
+
+    file_path: str | None = Field(default=None, max_length=4096)
+
+    script_interpreter: Literal["python", "bash"] | None = None
+    script_mode: Literal["inline", "file"] | None = None
+    script_code: str | None = None
+    script_path: str | None = Field(default=None, max_length=4096)
+
+    ldap_source_id: int | None = None
+    ldap_hostname: str | None = Field(default=None, max_length=255)
+    ldap_port: int = 389
+    ldap_protocol: str = Field(default="ldap", min_length=4, max_length=5)
+    ldap_verify_certs: bool = True
+    ldap_bind_dn: str | None = Field(default=None, max_length=512)
+    ldap_bind_password: str | None = None
+    ldap_base_dn: str | None = Field(default=None, max_length=512)
+    ldap_filter: str = Field(default="(objectClass=person)", min_length=1, max_length=512)
+    ldap_attribute: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def validate_source_fields(self) -> "ExternalDatasourceCreate":
+        if self.source_type == "url":
+            if not self.url or not self.url.strip():
+                raise ValueError("url is required for source_type 'url'")
+        elif self.source_type == "file":
+            if not self.file_path or not self.file_path.strip():
+                raise ValueError("file_path is required for source_type 'file'")
+        elif self.source_type == "script":
+            if self.script_interpreter not in ("python", "bash"):
+                raise ValueError("script_interpreter must be 'python' or 'bash'")
+            if self.script_mode == "inline":
+                if not self.script_code or not self.script_code.strip():
+                    raise ValueError("script_code is required when script_mode is 'inline'")
+            elif self.script_mode == "file":
+                if not self.script_path or not self.script_path.strip():
+                    raise ValueError("script_path is required when script_mode is 'file'")
+            else:
+                raise ValueError("script_mode must be 'inline' or 'file'")
+        elif self.source_type == "ldap":
+            if not self.ldap_attribute or not self.ldap_attribute.strip():
+                raise ValueError("ldap_attribute is required for source_type 'ldap'")
+            if self.ldap_source_id is None and (not self.ldap_hostname or not self.ldap_base_dn):
+                raise ValueError("ldap_hostname and ldap_base_dn are required unless ldap_source_id is set")
+        return self
+
+
+class ExternalDatasourceUpdate(ExternalDatasourceCreate):
+    pass
+
+
+class ExternalDatasourceOut(BaseModel):
+    id: int
+    name: str
+    source_type: str
+    cache_ttl_seconds: int
+    config: dict[str, Any]
+    cached_values: list[str] | None
+    cached_at: datetime | None
+    last_error: str | None
+    created_at: datetime
+    changed_at: datetime
+
+
+class ExternalDatasourceLdapAttributesRequest(BaseModel):
+    ldap_source_id: int | None = None
+    ldap_hostname: str | None = Field(default=None, max_length=255)
+    ldap_port: int = 389
+    ldap_protocol: str = Field(default="ldap", min_length=4, max_length=5)
+    ldap_verify_certs: bool = True
+    ldap_bind_dn: str | None = Field(default=None, max_length=512)
+    ldap_bind_password: str | None = None
+    ldap_base_dn: str | None = Field(default=None, max_length=512)
+    ldap_filter: str = Field(default="(objectClass=person)", min_length=1, max_length=512)
+
+    @model_validator(mode="after")
+    def validate_connection_fields(self) -> "ExternalDatasourceLdapAttributesRequest":
+        if self.ldap_source_id is None and (not self.ldap_hostname or not self.ldap_base_dn):
+            raise ValueError("ldap_hostname and ldap_base_dn are required unless ldap_source_id is set")
+        return self
 
 
 class HypervisorClusterCreate(BaseModel):
@@ -1509,6 +1623,206 @@ def _decrypt_ldap_bind_password(stored_value: str | None, *, secret_value: str) 
     return clear
 
 
+def _parse_external_datasource_value_list(text_payload: str) -> list[str]:
+    stripped = text_payload.strip()
+    if not stripped:
+        return []
+    if stripped[0] in "[{":
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list):
+            return [str(item).strip() for item in parsed if str(item or "").strip()]
+    return [line.strip() for line in stripped.splitlines() if line.strip()]
+
+
+def _fetch_url_datasource_values(config: dict[str, Any]) -> list[str]:
+    response = requests.get(config["url"], timeout=15, verify=config.get("verify_ssl", True))
+    response.raise_for_status()
+    return _parse_external_datasource_value_list(response.text)
+
+
+def _fetch_file_datasource_values(config: dict[str, Any]) -> list[str]:
+    path = Path(config["file_path"])
+    if not path.is_file():
+        raise FileNotFoundError(f"File not found: {path}")
+    return _parse_external_datasource_value_list(path.read_text(encoding="utf-8", errors="replace"))
+
+
+# Resolve the interpreter lazily (not at import time) so a missing bash on a given
+# host only breaks bash-type datasources, not the whole app.
+def _script_interpreter_argv(interpreter: str) -> list[str]:
+    if interpreter == "python":
+        return [sys.executable]
+    if interpreter == "bash":
+        return ["/bin/bash"]
+    raise ValueError(f"Unsupported script interpreter '{interpreter}'")
+
+
+def _run_script_datasource_values(config: dict[str, Any]) -> list[str]:
+    argv = _script_interpreter_argv(str(config.get("interpreter")))
+    cleanup: Path | None = None
+    if config.get("mode") == "file":
+        script_path = config.get("path")
+        if not script_path or not Path(script_path).is_file():
+            raise FileNotFoundError(f"Script file not found: {script_path}")
+        run_argv = [*argv, str(script_path)]
+    else:
+        suffix = ".py" if config.get("interpreter") == "python" else ".sh"
+        with tempfile.NamedTemporaryFile(mode="w", suffix=suffix, delete=False, encoding="utf-8") as handle:
+            handle.write(config.get("code") or "")
+            cleanup = Path(handle.name)
+        run_argv = [*argv, str(cleanup)]
+
+    try:
+        result = subprocess.run(run_argv, capture_output=True, text=True, timeout=30, check=False)
+    finally:
+        if cleanup is not None:
+            cleanup.unlink(missing_ok=True)
+
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip() or (result.stdout or "").strip() or f"exit code {result.returncode}"
+        raise RuntimeError(f"Script exited with an error: {detail}")
+    return _parse_external_datasource_value_list(result.stdout)
+
+
+def _resolve_ldap_connection_params(
+    conn: Connection,
+    *,
+    ldap_source_id: int | None,
+    hostname: str | None,
+    port: int,
+    protocol: str,
+    verify_certs: bool,
+    bind_dn: str | None,
+    bind_password: str | None,
+    base_dn: str | None,
+    ldap_filter: str,
+    ldap_secret_key: str,
+) -> dict[str, Any]:
+    if ldap_source_id is not None:
+        source = conn.execute(
+            select(
+                ldap_sources.c.hostname, ldap_sources.c.port, ldap_sources.c.protocol,
+                ldap_sources.c.verify_certs, ldap_sources.c.bind_dn, ldap_sources.c.bind_password,
+                ldap_sources.c.base_dn,
+            ).where(ldap_sources.c.id == ldap_source_id)
+        ).one_or_none()
+        if source is None:
+            raise HTTPException(status_code=400, detail=f"LDAP source {ldap_source_id} not found")
+        return {
+            "hostname": source.hostname, "port": source.port, "protocol": source.protocol,
+            "verify_certs": source.verify_certs, "bind_dn": source.bind_dn,
+            "bind_password": _decrypt_ldap_bind_password(source.bind_password, secret_value=ldap_secret_key),
+            "base_dn": source.base_dn, "ldap_filter": ldap_filter,
+        }
+    if not hostname or not base_dn:
+        raise HTTPException(status_code=400, detail="hostname and base_dn are required")
+    return {
+        "hostname": hostname, "port": port, "protocol": protocol, "verify_certs": verify_certs,
+        "bind_dn": bind_dn, "bind_password": bind_password, "base_dn": base_dn, "ldap_filter": ldap_filter,
+    }
+
+
+def _ldap_connect(params: dict[str, Any]) -> tuple[Any, Any]:
+    import ldap3  # type: ignore
+
+    tls_ctx = ldap3.Tls(validate=ssl.CERT_REQUIRED if params["verify_certs"] else ssl.CERT_NONE)
+    server = ldap3.Server(
+        params["hostname"], port=int(params["port"]),
+        use_ssl=str(params["protocol"]).lower() == "ldaps",
+        tls=tls_ctx, get_info=ldap3.NONE, connect_timeout=5,
+    )
+    bind_dn = str(params.get("bind_dn") or "").strip() or None
+    connection = ldap3.Connection(
+        server, user=bind_dn, password=params.get("bind_password"),
+        authentication=ldap3.SIMPLE if bind_dn else ldap3.ANONYMOUS,
+        auto_bind=ldap3.AUTO_BIND_NO_TLS,
+    )
+    return ldap3, connection
+
+
+def _fetch_ldap_datasource_values(params: dict[str, Any], attribute: str) -> list[str]:
+    ldap3_module, connection = _ldap_connect(params)
+    try:
+        connection.search(
+            search_base=params["base_dn"],
+            search_filter=params.get("ldap_filter") or "(objectClass=person)",
+            search_scope=ldap3_module.SUBTREE,
+            attributes=[attribute],
+        )
+        values: set[str] = set()
+        for entry in connection.entries:
+            try:
+                entry_values = entry[attribute].values
+            except Exception:
+                continue
+            for value in entry_values:
+                text_value = str(value or "").strip()
+                if text_value:
+                    values.add(text_value)
+        return sorted(values)
+    finally:
+        connection.unbind()
+
+
+def _discover_ldap_attribute_names(params: dict[str, Any], *, sample_size: int = 5) -> list[str]:
+    ldap3_module, connection = _ldap_connect(params)
+    try:
+        connection.search(
+            search_base=params["base_dn"],
+            search_filter=params.get("ldap_filter") or "(objectClass=person)",
+            search_scope=ldap3_module.SUBTREE,
+            attributes=[ldap3_module.ALL_ATTRIBUTES],
+            size_limit=sample_size,
+        )
+        names: set[str] = set()
+        for entry in connection.entries[:sample_size]:
+            names.update(entry.entry_attributes)
+        return sorted(names)
+    finally:
+        connection.unbind()
+
+
+def fetch_external_datasource_values(
+    conn: Connection, source_type: str, config: dict[str, Any], *, allow_scripts: bool, ldap_secret_key: str,
+) -> tuple[list[str] | None, str | None]:
+    """Returns (values, error) - exactly one is populated."""
+    try:
+        if source_type == "url":
+            values = _fetch_url_datasource_values(config)
+        elif source_type == "file":
+            values = _fetch_file_datasource_values(config)
+        elif source_type == "script":
+            if not allow_scripts:
+                return None, "Script execution is disabled on this server (set api.allow_external_datasource_scripts: true)"
+            values = _run_script_datasource_values(config)
+        elif source_type == "ldap":
+            params = _resolve_ldap_connection_params(
+                conn,
+                ldap_source_id=config.get("ldap_source_id"),
+                hostname=config.get("hostname"),
+                port=config.get("port", 389),
+                protocol=config.get("protocol", "ldap"),
+                verify_certs=config.get("verify_certs", True),
+                bind_dn=config.get("bind_dn"),
+                bind_password=_decrypt_ldap_bind_password(config.get("bind_password"), secret_value=ldap_secret_key)
+                if config.get("ldap_source_id") is None else None,
+                base_dn=config.get("base_dn"),
+                ldap_filter=config.get("ldap_filter") or "(objectClass=person)",
+                ldap_secret_key=ldap_secret_key,
+            )
+            values = _fetch_ldap_datasource_values(params, config["attribute"])
+        else:
+            return None, f"Unsupported source_type '{source_type}'"
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return None, str(exc)
+    return normalize_enum_values(values), None
+
+
 def _ldap_user_groups(service_conn: Any, source: Any, user_dn: str, ldap3_module: Any) -> list[str]:
     groups: set[str] = set()
 
@@ -1832,7 +2146,9 @@ def validate_by_builtin(value: str, builtin_name: str) -> bool:
     raise HTTPException(status_code=500, detail=f"Unsupported builtin validator '{builtin_name}'")
 
 
-def validate_attribute_value(conn: Connection, data_type: str, value: str | None) -> None:
+def validate_attribute_value(
+    conn: Connection, data_type: str, value: str | None, *, allow_scripts: bool = False, ldap_secret_key: str = "",
+) -> None:
     if value is None:
         return
 
@@ -1842,6 +2158,7 @@ def validate_attribute_value(conn: Connection, data_type: str, value: str | None
             datatypes.c.regex_pattern,
             datatypes.c.builtin_validator,
             datatypes.c.allowed_values,
+            datatypes.c.external_datasource_id,
         ).where(datatypes.c.name == data_type)
     ).one_or_none()
 
@@ -1861,6 +2178,13 @@ def validate_attribute_value(conn: Connection, data_type: str, value: str | None
     allowed_values = aliases_from_db(row.allowed_values)
     if allowed_values and value.strip().lower() not in {item.lower() for item in allowed_values}:
         raise HTTPException(status_code=400, detail=f"Value '{value}' is not one of the allowed values for data_type '{data_type}'")
+
+    if row.external_datasource_id:
+        datasource_values = get_external_datasource_values(
+            conn, row.external_datasource_id, allow_scripts=allow_scripts, ldap_secret_key=ldap_secret_key,
+        )
+        if value.strip().lower() not in {item.lower() for item in datasource_values}:
+            raise HTTPException(status_code=400, detail=f"Value '{value}' is not one of the allowed values for data_type '{data_type}'")
 
 
 def resolve_supported_operatingsystem_ids(conn: Connection, names: list[str]) -> list[int]:
@@ -2039,6 +2363,7 @@ def to_datatype_out(row: Any) -> DatatypeOut:
         regex_pattern=row.regex_pattern,
         builtin_validator=row.builtin_validator,
         allowed_values=aliases_from_db(row.allowed_values) or None,
+        external_datasource_id=row.external_datasource_id,
         created_at=row.created_at,
         changed_at=row.changed_at,
     )
@@ -2054,6 +2379,108 @@ def to_hypervisor_filter_out(row: Any) -> HypervisorFilterOut:
         created_at=row.created_at,
         changed_at=row.changed_at,
     )
+
+
+def _external_datasource_config_to_db(
+    payload: ExternalDatasourceCreate, *, existing_config: dict[str, Any] | None, ldap_secret_key: str,
+) -> dict[str, Any]:
+    if payload.source_type == "url":
+        return {"url": payload.url.strip(), "verify_ssl": payload.verify_ssl}  # type: ignore[union-attr]
+    if payload.source_type == "file":
+        return {"file_path": payload.file_path.strip()}  # type: ignore[union-attr]
+    if payload.source_type == "script":
+        return {
+            "interpreter": payload.script_interpreter,
+            "mode": payload.script_mode,
+            "code": payload.script_code if payload.script_mode == "inline" else None,
+            "path": payload.script_path.strip() if payload.script_mode == "file" and payload.script_path else None,
+        }
+    # ldap
+    if payload.ldap_source_id is not None:
+        return {"ldap_source_id": payload.ldap_source_id, "attribute": payload.ldap_attribute.strip()}  # type: ignore[union-attr]
+    bind_password = payload.ldap_bind_password
+    if bind_password:
+        encrypted_password = _encrypt_ldap_bind_password(bind_password, secret_value=ldap_secret_key)
+    else:
+        encrypted_password = (existing_config or {}).get("bind_password")
+    return {
+        "hostname": payload.ldap_hostname.strip() if payload.ldap_hostname else None,  # type: ignore[union-attr]
+        "port": payload.ldap_port,
+        "protocol": payload.ldap_protocol,
+        "verify_certs": payload.ldap_verify_certs,
+        "bind_dn": payload.ldap_bind_dn or None,
+        "bind_password": encrypted_password,
+        "base_dn": payload.ldap_base_dn.strip() if payload.ldap_base_dn else None,  # type: ignore[union-attr]
+        "ldap_filter": payload.ldap_filter,
+        "attribute": payload.ldap_attribute.strip(),  # type: ignore[union-attr]
+    }
+
+
+def _external_datasource_config_for_out(config: dict[str, Any]) -> dict[str, Any]:
+    """Redact secrets (e.g. ldap bind_password) before returning config over the API."""
+    safe = dict(config)
+    if "bind_password" in safe:
+        safe["bind_password_set"] = bool(safe.pop("bind_password"))
+    return safe
+
+
+def to_external_datasource_out(row: Any) -> ExternalDatasourceOut:
+    return ExternalDatasourceOut(
+        id=row.id,
+        name=row.name,
+        source_type=row.source_type,
+        cache_ttl_seconds=row.cache_ttl_seconds,
+        config=_external_datasource_config_for_out(json.loads(row.config_json)),
+        cached_values=json.loads(row.cached_values_json) if row.cached_values_json else None,
+        cached_at=row.cached_at,
+        last_error=row.last_error,
+        created_at=row.created_at,
+        changed_at=row.changed_at,
+    )
+
+
+def get_external_datasource_values(
+    conn: Connection, datasource_id: int, *, allow_scripts: bool, ldap_secret_key: str, force_refresh: bool = False,
+) -> list[str]:
+    """Returns the current (possibly cached) allowed-value list for a datasource, refetching if the cache is stale."""
+    row = conn.execute(
+        select(
+            external_datasources.c.id, external_datasources.c.source_type, external_datasources.c.config_json,
+            external_datasources.c.cache_ttl_seconds, external_datasources.c.cached_values_json, external_datasources.c.cached_at,
+        ).where(external_datasources.c.id == datasource_id)
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=400, detail=f"External datasource {datasource_id} not found")
+
+    is_stale = (
+        force_refresh
+        or row.cached_at is None
+        or row.cached_values_json is None
+        or (datetime.now(row.cached_at.tzinfo) - row.cached_at).total_seconds() > row.cache_ttl_seconds
+    )
+    if not is_stale:
+        return json.loads(row.cached_values_json)
+
+    config = json.loads(row.config_json)
+    values, error = fetch_external_datasource_values(
+        conn, row.source_type, config, allow_scripts=allow_scripts, ldap_secret_key=ldap_secret_key,
+    )
+    if values is not None:
+        conn.execute(
+            external_datasources.update().where(external_datasources.c.id == datasource_id).values(
+                cached_values_json=aliases_to_db(values), cached_at=func.now(), last_error=None,
+            )
+        )
+        return values
+
+    conn.execute(
+        external_datasources.update().where(external_datasources.c.id == datasource_id).values(last_error=error)
+    )
+    if row.cached_values_json is not None:
+        # Serve the last-known-good list rather than hard-failing every assignment
+        # just because the source is temporarily unreachable.
+        return json.loads(row.cached_values_json)
+    raise HTTPException(status_code=502, detail=f"External datasource fetch failed: {error}")
 
 
 def _vm_matches_hypervisor_filter(vm: dict[str, Any], key: str, patterns: list[str]) -> bool:
@@ -2100,12 +2527,15 @@ def normalize_enum_values(values: list[str]) -> list[str]:
     return normalized
 
 
-def ensure_single_validation_mode(builtin_validator: str | None, regex_pattern: str | None, allowed_values: list[str]) -> None:
-    modes_set = sum([bool(builtin_validator), bool(regex_pattern), bool(allowed_values)])
+def ensure_single_validation_mode(
+    builtin_validator: str | None, regex_pattern: str | None, allowed_values: list[str],
+    external_datasource_id: int | None = None,
+) -> None:
+    modes_set = sum([bool(builtin_validator), bool(regex_pattern), bool(allowed_values), bool(external_datasource_id)])
     if modes_set > 1:
         raise HTTPException(
             status_code=400,
-            detail="Only one of builtin_validator, regex_pattern, or allowed_values may be set",
+            detail="Only one of builtin_validator, regex_pattern, allowed_values, or external_datasource_id may be set",
         )
 
 
@@ -2678,6 +3108,12 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
         api_cfg.get("ldap_bind_password_key")
         or os.getenv("TUXCMDB_API_LDAP_BIND_PASSWORD_KEY")
         or resolve_database_url(config_path)
+    )
+    # Scripts run with the API server's own OS privileges - disabled unless an operator
+    # explicitly opts in, so installing TuxCMDB doesn't silently expose arbitrary RCE.
+    allow_external_datasource_scripts = bool(
+        api_cfg.get("allow_external_datasource_scripts")
+        or os.getenv("TUXCMDB_API_ALLOW_EXTERNAL_DATASOURCE_SCRIPTS", "").strip().lower() in {"1", "true", "yes", "on"}
     )
 
     ensure_hypervisor_cluster_columns(engine)
@@ -3861,6 +4297,7 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
                     datatypes.c.regex_pattern,
                     datatypes.c.builtin_validator,
                     datatypes.c.allowed_values,
+                    datatypes.c.external_datasource_id,
                     datatypes.c.created_at,
                     datatypes.c.changed_at,
                 ).order_by(datatypes.c.name)
@@ -3873,13 +4310,19 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
         if payload.builtin_validator and payload.builtin_validator not in BUILTIN_VALIDATORS:
             raise HTTPException(status_code=400, detail=f"Invalid builtin_validator '{payload.builtin_validator}'")
         allowed_values = normalize_enum_values(payload.allowed_values or [])
-        ensure_single_validation_mode(payload.builtin_validator, payload.regex_pattern, allowed_values)
+        ensure_single_validation_mode(payload.builtin_validator, payload.regex_pattern, allowed_values, payload.external_datasource_id)
         with engine.begin() as conn:
             existing = conn.execute(
                 select(datatypes.c.id).where(datatypes.c.name == name)
             ).scalar_one_or_none()
             if existing is not None:
                 raise HTTPException(status_code=409, detail=f"Datatype '{name}' already exists")
+            if payload.external_datasource_id is not None:
+                datasource_exists = conn.execute(
+                    select(external_datasources.c.id).where(external_datasources.c.id == payload.external_datasource_id)
+                ).scalar_one_or_none()
+                if datasource_exists is None:
+                    raise HTTPException(status_code=400, detail="External datasource not found")
             insert_result = conn.execute(
                 datatypes.insert().values(
                     name=name,
@@ -3887,12 +4330,14 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
                     regex_pattern=payload.regex_pattern or None,
                     builtin_validator=payload.builtin_validator or None,
                     allowed_values=aliases_to_db(allowed_values) if allowed_values else None,
+                    external_datasource_id=payload.external_datasource_id,
                 )
             )
             row = conn.execute(
                 select(
                     datatypes.c.id, datatypes.c.name, datatypes.c.description,
                     datatypes.c.regex_pattern, datatypes.c.builtin_validator, datatypes.c.allowed_values,
+                    datatypes.c.external_datasource_id,
                     datatypes.c.created_at, datatypes.c.changed_at,
                 ).where(datatypes.c.id == insert_result.inserted_primary_key[0])
             ).one()
@@ -3907,6 +4352,7 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
                     "regex_pattern": payload.regex_pattern or None,
                     "builtin_validator": payload.builtin_validator or None,
                     "allowed_values": allowed_values or None,
+                    "external_datasource_id": payload.external_datasource_id,
                 },
             )
         return to_datatype_out(row)
@@ -3922,6 +4368,7 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
                     datatypes.c.regex_pattern,
                     datatypes.c.builtin_validator,
                     datatypes.c.allowed_values,
+                    datatypes.c.external_datasource_id,
                 ).where(datatypes.c.id == datatype_id)
             ).one_or_none()
             if current is None:
@@ -3951,6 +4398,13 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
             if payload.allowed_values is not None:
                 allowed_values = normalize_enum_values(payload.allowed_values)
                 updates["allowed_values"] = aliases_to_db(allowed_values) if allowed_values else None
+            if payload.external_datasource_id is not None:
+                datasource_exists = conn.execute(
+                    select(external_datasources.c.id).where(external_datasources.c.id == payload.external_datasource_id)
+                ).scalar_one_or_none()
+                if datasource_exists is None:
+                    raise HTTPException(status_code=400, detail="External datasource not found")
+                updates["external_datasource_id"] = payload.external_datasource_id
 
             if not updates:
                 raise HTTPException(status_code=400, detail="No fields to update")
@@ -3962,7 +4416,27 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
                 if payload.allowed_values is not None
                 else aliases_from_db(current.allowed_values)
             )
-            ensure_single_validation_mode(effective_builtin_validator, effective_regex_pattern, effective_allowed_values)
+            effective_external_datasource_id = updates.get("external_datasource_id", current.external_datasource_id)
+            ensure_single_validation_mode(
+                effective_builtin_validator, effective_regex_pattern, effective_allowed_values,
+                effective_external_datasource_id,
+            )
+            # Switching to a different validation mode clears the others, mirroring how the
+            # webui's single validation-mode radio button behaves.
+            if "builtin_validator" in updates and updates["builtin_validator"]:
+                updates.setdefault("allowed_values", None)
+                updates.setdefault("external_datasource_id", None)
+            if "regex_pattern" in updates and updates["regex_pattern"]:
+                updates.setdefault("allowed_values", None)
+                updates.setdefault("external_datasource_id", None)
+            if updates.get("allowed_values"):
+                updates.setdefault("builtin_validator", None)
+                updates.setdefault("regex_pattern", None)
+                updates.setdefault("external_datasource_id", None)
+            if "external_datasource_id" in updates and updates["external_datasource_id"]:
+                updates.setdefault("builtin_validator", None)
+                updates.setdefault("regex_pattern", None)
+                updates.setdefault("allowed_values", None)
 
             updates["changed_at"] = func.now()
             try:
@@ -3976,6 +4450,7 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
                 select(
                     datatypes.c.id, datatypes.c.name, datatypes.c.description,
                     datatypes.c.regex_pattern, datatypes.c.builtin_validator, datatypes.c.allowed_values,
+                    datatypes.c.external_datasource_id,
                     datatypes.c.created_at, datatypes.c.changed_at,
                 ).where(datatypes.c.id == datatype_id)
             ).one()
@@ -4004,6 +4479,188 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
             log_audit_entry(conn, _.username, "datatype", row.name, "delete")
 
         return MessageResponse(status="ok", message="Datatype deleted")
+
+    def _external_datasource_columns():
+        return (
+            external_datasources.c.id, external_datasources.c.name, external_datasources.c.source_type,
+            external_datasources.c.config_json, external_datasources.c.cache_ttl_seconds,
+            external_datasources.c.cached_values_json, external_datasources.c.cached_at,
+            external_datasources.c.last_error, external_datasources.c.created_at, external_datasources.c.changed_at,
+        )
+
+    @app.get("/v1/external-datasources", response_model=list[ExternalDatasourceOut])
+    def list_external_datasources(_: AuthenticatedUser = Depends(authenticate)) -> list[ExternalDatasourceOut]:
+        with engine.connect() as conn:
+            rows = conn.execute(select(*_external_datasource_columns()).order_by(external_datasources.c.name)).all()
+        return [to_external_datasource_out(row) for row in rows]
+
+    @app.get("/v1/external-datasources/{datasource_id}", response_model=ExternalDatasourceOut)
+    def get_external_datasource(datasource_id: int, _: AuthenticatedUser = Depends(authenticate)) -> ExternalDatasourceOut:
+        with engine.connect() as conn:
+            row = conn.execute(
+                select(*_external_datasource_columns()).where(external_datasources.c.id == datasource_id)
+            ).one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="External datasource not found")
+        return to_external_datasource_out(row)
+
+    @app.post("/v1/external-datasources", response_model=ExternalDatasourceOut, status_code=status.HTTP_201_CREATED)
+    def create_external_datasource(
+        payload: ExternalDatasourceCreate, _: AuthenticatedUser = Depends(require_write_access),
+    ) -> ExternalDatasourceOut:
+        name = payload.name.strip()
+        if payload.source_type == "script" and not allow_external_datasource_scripts:
+            raise HTTPException(
+                status_code=403,
+                detail="Script execution is disabled on this server (set api.allow_external_datasource_scripts: true)",
+            )
+        config = _external_datasource_config_to_db(payload, existing_config=None, ldap_secret_key=ldap_secret_key)
+        with engine.begin() as conn:
+            existing = conn.execute(
+                select(external_datasources.c.id).where(external_datasources.c.name == name)
+            ).scalar_one_or_none()
+            if existing is not None:
+                raise HTTPException(status_code=409, detail=f"External datasource '{name}' already exists")
+
+            insert_result = conn.execute(
+                external_datasources.insert().values(
+                    name=name, source_type=payload.source_type, config_json=json.dumps(config),
+                    cache_ttl_seconds=payload.cache_ttl_seconds,
+                )
+            )
+            datasource_id = insert_result.inserted_primary_key[0]
+
+            # Best-effort initial fetch so problems surface immediately; never blocks creation.
+            values, error = fetch_external_datasource_values(
+                conn, payload.source_type, config,
+                allow_scripts=allow_external_datasource_scripts, ldap_secret_key=ldap_secret_key,
+            )
+            conn.execute(
+                external_datasources.update().where(external_datasources.c.id == datasource_id).values(
+                    cached_values_json=aliases_to_db(values) if values is not None else None,
+                    cached_at=func.now() if values is not None else None,
+                    last_error=error,
+                )
+            )
+            row = conn.execute(
+                select(*_external_datasource_columns()).where(external_datasources.c.id == datasource_id)
+            ).one()
+            log_audit_entry(conn, _.username, "external_datasource", name, "create", {"source_type": payload.source_type})
+        return to_external_datasource_out(row)
+
+    @app.patch("/v1/external-datasources/{datasource_id}", response_model=ExternalDatasourceOut)
+    def update_external_datasource(
+        datasource_id: int, payload: ExternalDatasourceUpdate, _: AuthenticatedUser = Depends(require_write_access),
+    ) -> ExternalDatasourceOut:
+        name = payload.name.strip()
+        if payload.source_type == "script" and not allow_external_datasource_scripts:
+            raise HTTPException(
+                status_code=403,
+                detail="Script execution is disabled on this server (set api.allow_external_datasource_scripts: true)",
+            )
+        with engine.begin() as conn:
+            current = conn.execute(
+                select(external_datasources.c.name, external_datasources.c.config_json)
+                .where(external_datasources.c.id == datasource_id)
+            ).one_or_none()
+            if current is None:
+                raise HTTPException(status_code=404, detail="External datasource not found")
+
+            if name != current.name:
+                existing = conn.execute(
+                    select(external_datasources.c.id).where(external_datasources.c.name == name)
+                ).scalar_one_or_none()
+                if existing is not None:
+                    raise HTTPException(status_code=409, detail=f"External datasource '{name}' already exists")
+
+            existing_config = json.loads(current.config_json)
+            config = _external_datasource_config_to_db(payload, existing_config=existing_config, ldap_secret_key=ldap_secret_key)
+            try:
+                conn.execute(
+                    external_datasources.update().where(external_datasources.c.id == datasource_id).values(
+                        name=name, source_type=payload.source_type, config_json=json.dumps(config),
+                        cache_ttl_seconds=payload.cache_ttl_seconds, changed_at=func.now(),
+                    )
+                )
+            except IntegrityError as exc:
+                raise HTTPException(status_code=409, detail="External datasource name already exists") from exc
+
+            values, error = fetch_external_datasource_values(
+                conn, payload.source_type, config,
+                allow_scripts=allow_external_datasource_scripts, ldap_secret_key=ldap_secret_key,
+            )
+            conn.execute(
+                external_datasources.update().where(external_datasources.c.id == datasource_id).values(
+                    cached_values_json=aliases_to_db(values) if values is not None else None,
+                    cached_at=func.now() if values is not None else None,
+                    last_error=error,
+                )
+            )
+            row = conn.execute(
+                select(*_external_datasource_columns()).where(external_datasources.c.id == datasource_id)
+            ).one()
+            log_audit_entry(conn, _.username, "external_datasource", name, "update", {"source_type": payload.source_type})
+        return to_external_datasource_out(row)
+
+    @app.delete("/v1/external-datasources/{datasource_id}", response_model=MessageResponse)
+    def delete_external_datasource(datasource_id: int, _: AuthenticatedUser = Depends(require_write_access)) -> MessageResponse:
+        with engine.begin() as conn:
+            row = conn.execute(
+                select(external_datasources.c.id, external_datasources.c.name).where(external_datasources.c.id == datasource_id)
+            ).one_or_none()
+            if row is None:
+                raise HTTPException(status_code=404, detail="External datasource not found")
+            in_use = conn.execute(
+                select(datatypes.c.id).where(datatypes.c.external_datasource_id == datasource_id).limit(1)
+            ).scalar_one_or_none()
+            if in_use is not None:
+                raise HTTPException(status_code=409, detail="External datasource is in use and cannot be deleted")
+
+            conn.execute(external_datasources.delete().where(external_datasources.c.id == datasource_id))
+            log_audit_entry(conn, _.username, "external_datasource", row.name, "delete")
+        return MessageResponse(status="ok", message="External datasource deleted")
+
+    @app.post("/v1/external-datasources/{datasource_id}/refresh", response_model=ExternalDatasourceOut)
+    def refresh_external_datasource(
+        datasource_id: int, _: AuthenticatedUser = Depends(require_write_access),
+    ) -> ExternalDatasourceOut:
+        with engine.begin() as conn:
+            exists_row = conn.execute(
+                select(external_datasources.c.id).where(external_datasources.c.id == datasource_id)
+            ).scalar_one_or_none()
+            if exists_row is None:
+                raise HTTPException(status_code=404, detail="External datasource not found")
+            get_external_datasource_values(
+                conn, datasource_id, allow_scripts=allow_external_datasource_scripts,
+                ldap_secret_key=ldap_secret_key, force_refresh=True,
+            )
+            row = conn.execute(
+                select(*_external_datasource_columns()).where(external_datasources.c.id == datasource_id)
+            ).one()
+        return to_external_datasource_out(row)
+
+    @app.post("/v1/external-datasources/ldap-attributes", response_model=list[str])
+    def discover_external_datasource_ldap_attributes(
+        payload: ExternalDatasourceLdapAttributesRequest, _: AuthenticatedUser = Depends(require_write_access),
+    ) -> list[str]:
+        with engine.connect() as conn:
+            params = _resolve_ldap_connection_params(
+                conn,
+                ldap_source_id=payload.ldap_source_id,
+                hostname=payload.ldap_hostname,
+                port=payload.ldap_port,
+                protocol=payload.ldap_protocol,
+                verify_certs=payload.ldap_verify_certs,
+                bind_dn=payload.ldap_bind_dn,
+                bind_password=payload.ldap_bind_password,
+                base_dn=payload.ldap_base_dn,
+                ldap_filter=payload.ldap_filter,
+                ldap_secret_key=ldap_secret_key,
+            )
+        try:
+            return _discover_ldap_attribute_names(params)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Unable to discover LDAP attributes: {exc}") from exc
 
     @app.get("/v1/operatingsystems", response_model=list[OperatingSystemOut])
     def list_operatingsystems(
@@ -4761,7 +5418,10 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
                     continue
 
                 try:
-                    validate_attribute_value(conn, attribute_row.data_type, item.value)
+                    validate_attribute_value(
+                        conn, attribute_row.data_type, item.value,
+                        allow_scripts=allow_external_datasource_scripts, ldap_secret_key=ldap_secret_key,
+                    )
                 except HTTPException as exc:
                     if exc.status_code != 400:
                         raise
@@ -4842,7 +5502,10 @@ def create_app(config_path: Path = DEFAULT_API_CONFIG) -> FastAPI:
             if attribute_row is None:
                 raise HTTPException(status_code=404, detail="Attribute not found")
 
-            validate_attribute_value(conn, attribute_row.data_type, value)
+            validate_attribute_value(
+                conn, attribute_row.data_type, value,
+                allow_scripts=allow_external_datasource_scripts, ldap_secret_key=ldap_secret_key,
+            )
 
             if has_same_active_assignment(conn, asset_row.id, attribute_row.id, value):
                 attribute_name_for_log = conn.execute(

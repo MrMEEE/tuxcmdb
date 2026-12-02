@@ -107,6 +107,23 @@
     });
   }
 
+  function updateSourceTypeSections(form) {
+    if (!form) {
+      return;
+    }
+    const checked = form.querySelector("input[name='source_type']:checked");
+    const mode = checked ? checked.value : "url";
+    form.querySelectorAll(".js-source-type-section").forEach(function (section) {
+      section.hidden = section.dataset.sourceType !== mode;
+    });
+  }
+
+  function syncSourceTypeSections(root) {
+    (root || document).querySelectorAll("input[name='source_type']").forEach(function (radio) {
+      updateSourceTypeSections(radio.form);
+    });
+  }
+
   function getAttributeValueOptionsMap() {
     const el = document.getElementById("attribute-value-options");
     if (!el) {
@@ -229,6 +246,7 @@
 
     restoreFocusState(root, focusState);
     syncValidationModeSections(root);
+    syncSourceTypeSections(root);
     syncAttributeValueFields(root);
 
     return true;
@@ -995,6 +1013,10 @@
       updateValidationSections(target.form);
       return;
     }
+    if (target.name === "source_type") {
+      updateSourceTypeSections(target.form);
+      return;
+    }
     if (target.name === "attribute_name" && target.form) {
       const valueEl = target.form.querySelector("[name='value']");
       applyAttributeValueField(valueEl, target.value, getAttributeValueOptionsMap());
@@ -1017,6 +1039,7 @@
 
   bindLiveForms();
   syncValidationModeSections(document);
+  syncSourceTypeSections(document);
   syncAttributeValueFields(document);
   connectWebSocket();
 })();

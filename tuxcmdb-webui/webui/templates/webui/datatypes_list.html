@@ -109,6 +109,11 @@
           </template>
           <button class="btn btn-default btn-xs js-add-allowed-value-row" type="button" data-target="createDatatypeAllowedValues" data-template="createAllowedValueRowTemplate">Add Value</button>
         </div>
+        <div class="mb-3 js-validation-section" data-validation-mode="external_datasource" hidden>
+          <label class="form-label">External datasource</label>
+          {{ create_form.external_datasource_id }}
+          <small class="text-muted">Manage sources on the <a href="{% url 'external-datasources' %}">External Datasources</a> page.</small>
+        </div>
         <div class="mb-3">
           <label class="form-label">Description</label>
           {{ create_form.description }}

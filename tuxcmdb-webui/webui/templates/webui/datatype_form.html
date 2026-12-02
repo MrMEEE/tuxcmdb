@@ -55,6 +55,11 @@
             </template>
             <button class="btn btn-default btn-xs js-add-allowed-value-row" type="button" data-target="editDatatypeAllowedValues" data-template="editAllowedValueRowTemplate">Add Value</button>
           </div>
+          <div class="form-group js-validation-section" data-validation-mode="external_datasource" hidden>
+            <label>External datasource</label>
+            {{ form.external_datasource_id }}
+            <small class="text-muted">Manage sources on the <a href="{% url 'external-datasources' %}">External Datasources</a> page.</small>
+          </div>
           <div class="form-group">
             <label>Description</label>
             {{ form.description }}

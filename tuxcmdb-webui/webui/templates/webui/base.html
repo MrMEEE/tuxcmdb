@@ -62,6 +62,16 @@
               </a>
             </li>
             <li class="nav-item">
+              <a href="{% url 'external-datasources' %}" class="nav-link d-none d-md-block" title="External Datasources">
+                <i class="la la-plug"></i>
+                <span class="title">External Datasources</span>
+              </a>
+              <a href="{% url 'external-datasources' %}" class="nav-link mobile d-block d-md-none" title="External Datasources">
+                <i class="la la-plug"></i>
+                <span class="title">External Datasources</span>
+              </a>
+            </li>
+            <li class="nav-item">
               <a href="{% url 'operatingsystems' %}" class="nav-link d-none d-md-block" title="Operating systems">
                 <i class="la la-desktop"></i>
                 <span class="title">Operating Systems</span>
@@ -235,7 +245,8 @@
   <script src="{% asset_url 'webui/js/agents.js' %}?v=20261105-1"></script>
   <script src="{% asset_url 'webui/js/asset-vm-mappings.js' %}?v=20261106-1"></script>
   <script src="{% asset_url 'webui/js/hypervisor-filters.js' %}?v=20261130-1"></script>
-  <script src="{% asset_url 'webui/js/live-updates.js' %}?v=20261013-1"></script>
+  <script src="{% asset_url 'webui/js/external-datasources.js' %}?v=20261202-1"></script>
+  <script src="{% asset_url 'webui/js/live-updates.js' %}?v=20261202-1"></script>
   <script>
     (function () {
       function syncSidebarBrand() {

@@ -39,6 +39,7 @@ from .forms import (
     AssignmentForm,
     AttributeForm,
     DatatypeForm,
+    ExternalDatasourceForm,
     HypervisorClusterForm,
     LDAPGroupRoleMappingForm,
     LDAPSourceForm,
@@ -663,6 +664,8 @@ def _datatype_validation_mode(datatype: dict[str, Any]) -> str:
         return "regex"
     if datatype.get("allowed_values"):
         return "allowed_values"
+    if datatype.get("external_datasource_id"):
+        return "external_datasource"
     return "none"
 
 
@@ -674,7 +677,86 @@ def _datatype_payload_from_form(form: "DatatypeForm", raw_allowed_values: list[s
         "builtin_validator": form.cleaned_data["builtin_validator"] or None if mode == "builtin" else None,
         "regex_pattern": form.cleaned_data["regex_pattern"] or None if mode == "regex" else None,
         "allowed_values": [value for value in raw_allowed_values if value.strip()] if mode == "allowed_values" else [],
+        "external_datasource_id": (
+            int(form.cleaned_data["external_datasource_id"])
+            if mode == "external_datasource" and form.cleaned_data["external_datasource_id"]
+            else None
+        ),
     }
+
+
+def _external_datasource_choices(request: HttpRequest) -> list[tuple[str, str]]:
+    try:
+        rows = api_request(*_creds(request), "GET", "/v1/external-datasources")
+    except ServiceError:
+        return []
+    if not isinstance(rows, list):
+        return []
+    return [(str(item.get("id")), str(item.get("name") or "")) for item in rows if isinstance(item, dict)]
+
+
+def _external_datasource_matches_logic_query(item: dict[str, Any], query: str) -> bool:
+    terms = _asset_filter_terms(query)
+    if not terms:
+        return True
+
+    name = item.get("name")
+    source_type = item.get("source_type")
+    searchable = [name, source_type]
+
+    for key, value in terms:
+        if value is None:
+            if not _matches_logic_text_fields(searchable, key):
+                return False
+            continue
+
+        if key in {"name"}:
+            if not _contains_text(name, value):
+                return False
+            continue
+        if key in {"type", "source_type", "source"}:
+            if not _contains_text(source_type, value):
+                return False
+            continue
+        return False
+
+    return True
+
+
+def _external_datasource_payload_from_form(form: "ExternalDatasourceForm") -> dict[str, Any]:
+    source_type = form.cleaned_data["source_type"]
+    payload = {
+        "name": form.cleaned_data["name"],
+        "source_type": source_type,
+        "cache_ttl_seconds": form.cleaned_data["cache_ttl_seconds"],
+        "verify_ssl": form.cleaned_data["verify_ssl"],
+        "ldap_verify_certs": form.cleaned_data["ldap_verify_certs"],
+    }
+    if source_type == "url":
+        payload["url"] = form.cleaned_data["url"]
+    elif source_type == "file":
+        payload["file_path"] = form.cleaned_data["file_path"]
+    elif source_type == "script":
+        payload["script_interpreter"] = form.cleaned_data["script_interpreter"]
+        payload["script_mode"] = form.cleaned_data["script_mode"]
+        if form.cleaned_data["script_mode"] == "inline":
+            payload["script_code"] = form.cleaned_data["script_code"]
+        else:
+            payload["script_path"] = form.cleaned_data["script_path"]
+    elif source_type == "ldap":
+        payload["ldap_attribute"] = form.cleaned_data["ldap_attribute"]
+        payload["ldap_filter"] = form.cleaned_data["ldap_filter"]
+        if form.cleaned_data["ldap_source_id"]:
+            payload["ldap_source_id"] = int(form.cleaned_data["ldap_source_id"])
+        else:
+            payload["ldap_hostname"] = form.cleaned_data["ldap_hostname"]
+            payload["ldap_port"] = form.cleaned_data["ldap_port"]
+            payload["ldap_protocol"] = form.cleaned_data["ldap_protocol"]
+            payload["ldap_bind_dn"] = form.cleaned_data["ldap_bind_dn"] or None
+            payload["ldap_base_dn"] = form.cleaned_data["ldap_base_dn"]
+            if form.cleaned_data["ldap_bind_password"]:
+                payload["ldap_bind_password"] = form.cleaned_data["ldap_bind_password"]
+    return payload
 
 
 def _operatingsystem_matches_logic_query(item: dict[str, Any], query: str) -> bool:
@@ -2016,9 +2098,11 @@ def datatypes_view(request: HttpRequest) -> HttpResponse:
         builtin_validator_choices = api_request(*_creds(request), "GET", "/v1/datatypes/builtin-validators")
     except ServiceError:
         builtin_validator_choices = []
+    external_datasource_choices = _external_datasource_choices(request)
     create_form = DatatypeForm(
         request.POST if request.method == "POST" else None,
         builtin_validator_choices=builtin_validator_choices,
+        external_datasource_choices=external_datasource_choices,
     )
     if request.method == "POST":
         if request.user.readonly:
@@ -2098,8 +2182,12 @@ def datatype_form_view(request: HttpRequest, datatype_id: int) -> HttpResponse:
         "validation_mode": _datatype_validation_mode(datatype),
         "builtin_validator": datatype.get("builtin_validator") or "",
         "regex_pattern": datatype.get("regex_pattern") or "",
+        "external_datasource_id": datatype.get("external_datasource_id") or "",
     }
-    form = DatatypeForm(request.POST or None, initial=initial, builtin_validator_choices=builtin_validator_choices)
+    form = DatatypeForm(
+        request.POST or None, initial=initial, builtin_validator_choices=builtin_validator_choices,
+        external_datasource_choices=_external_datasource_choices(request),
+    )
     if request.method == "POST":
         if request.user.readonly:
             messages.error(request, "This user has readonly access.")
@@ -2884,6 +2972,178 @@ def ldap_source_delete_view(request: HttpRequest, source_id: int) -> HttpRespons
     except ServiceError as exc:
         messages.error(request, str(exc))
     return redirect("ldap-sources")
+
+
+@login_required
+def external_datasources_view(request: HttpRequest) -> HttpResponse:
+    search = _raw_param(request, "q") or _param(request, "name") or _param(request, "type")
+    sort_by = _param(request, "sort_by") or "name"
+    sort_dir = _sort_direction(request)
+
+    datasources: list[dict[str, Any]] = []
+    try:
+        datasources = api_request(*_creds(request), "GET", "/v1/external-datasources")
+    except ServiceError as exc:
+        messages.error(request, str(exc))
+
+    filtered = [item for item in datasources if _external_datasource_matches_logic_query(item, search)]
+    filtered = _sort_items(
+        filtered,
+        sort_by,
+        sort_dir,
+        {
+            "name": lambda item: str(item.get("name") or "").lower(),
+            "source_type": lambda item: str(item.get("source_type") or "").lower(),
+            "changed_at": lambda item: str(item.get("changed_at") or ""),
+        },
+    )
+
+    return render(
+        request,
+        "webui/external_datasources_list.html",
+        {
+            "datasources": filtered,
+            "filters": {"q": search, "sort_by": sort_by, "sort_dir": sort_dir},
+            "sort_links": _sort_link_data({"q": search}, sort_by, sort_dir, ["name", "source_type", "changed_at"]),
+        },
+    )
+
+
+@login_required
+def external_datasource_form_view(request: HttpRequest, datasource_id: int | None = None) -> HttpResponse:
+    datasource: dict[str, Any] | None = None
+    if datasource_id is not None:
+        try:
+            datasource = api_request(*_creds(request), "GET", f"/v1/external-datasources/{datasource_id}")
+        except ServiceError as exc:
+            messages.error(request, str(exc))
+            return redirect("external-datasources")
+
+    ldap_source_choices = [(str(item.id), item.name) for item in list_ldap_sources(*_creds(request))]
+
+    initial: dict[str, Any] = {}
+    if datasource is not None:
+        config = datasource.get("config") or {}
+        initial = {
+            "name": datasource["name"],
+            "source_type": datasource["source_type"],
+            "cache_ttl_seconds": datasource.get("cache_ttl_seconds", 300),
+        }
+        if datasource["source_type"] == "url":
+            initial["url"] = config.get("url") or ""
+            initial["verify_ssl"] = config.get("verify_ssl", True)
+        elif datasource["source_type"] == "file":
+            initial["file_path"] = config.get("file_path") or ""
+        elif datasource["source_type"] == "script":
+            initial["script_interpreter"] = config.get("interpreter") or "python"
+            initial["script_mode"] = config.get("mode") or "inline"
+            initial["script_code"] = config.get("code") or ""
+            initial["script_path"] = config.get("path") or ""
+        elif datasource["source_type"] == "ldap":
+            initial["ldap_attribute"] = config.get("attribute") or ""
+            if config.get("ldap_source_id"):
+                initial["ldap_source_id"] = config.get("ldap_source_id")
+            else:
+                initial["ldap_hostname"] = config.get("hostname") or ""
+                initial["ldap_port"] = config.get("port", 389)
+                initial["ldap_protocol"] = config.get("protocol") or "ldap"
+                initial["ldap_verify_certs"] = config.get("verify_certs", True)
+                initial["ldap_bind_dn"] = config.get("bind_dn") or ""
+                initial["ldap_base_dn"] = config.get("base_dn") or ""
+                initial["ldap_filter"] = config.get("ldap_filter") or "(objectClass=person)"
+
+    # ldap_source_id choices must be built from (id, name) pairs; list_ldap_sources() ids are ints.
+    form = ExternalDatasourceForm(request.POST or None, initial=initial, ldap_source_choices=ldap_source_choices)
+
+    if request.method == "POST":
+        if request.user.readonly:
+            messages.error(request, "This user has readonly access.")
+            return redirect("external-datasources")
+        if form.is_valid():
+            try:
+                payload = _external_datasource_payload_from_form(form)
+                if datasource_id is None:
+                    api_request(*_creds(request), "POST", "/v1/external-datasources", payload=payload)
+                    messages.success(request, "External datasource created")
+                    notify_ui_update("external-datasources", "created", form.cleaned_data["name"])
+                else:
+                    api_request(*_creds(request), "PATCH", f"/v1/external-datasources/{datasource_id}", payload=payload)
+                    messages.success(request, "External datasource updated")
+                    notify_ui_update("external-datasources", "updated", form.cleaned_data["name"])
+                return redirect("external-datasources")
+            except ServiceError as exc:
+                messages.error(request, str(exc))
+
+    return render(
+        request,
+        "webui/external_datasource_form.html",
+        {"form": form, "datasource": datasource},
+    )
+
+
+@login_required
+def external_datasource_delete_view(request: HttpRequest, datasource_id: int) -> HttpResponse:
+    if request.method != "POST":
+        return redirect("external-datasources")
+    if request.user.readonly:
+        messages.error(request, "This user has readonly access.")
+        return redirect("external-datasources")
+    try:
+        api_request(*_creds(request), "DELETE", f"/v1/external-datasources/{datasource_id}")
+        messages.success(request, "External datasource deleted")
+        notify_ui_update("external-datasources", "deleted", str(datasource_id))
+    except ServiceError as exc:
+        messages.error(request, str(exc))
+    return redirect("external-datasources")
+
+
+@login_required
+def external_datasource_refresh_view(request: HttpRequest, datasource_id: int) -> HttpResponse:
+    if request.method != "POST":
+        return redirect("external-datasources")
+    if request.user.readonly:
+        messages.error(request, "This user has readonly access.")
+        return redirect("external-datasources")
+    try:
+        api_request(*_creds(request), "POST", f"/v1/external-datasources/{datasource_id}/refresh")
+        messages.success(request, "External datasource refreshed")
+        notify_ui_update("external-datasources", "updated", str(datasource_id))
+    except ServiceError as exc:
+        messages.error(request, str(exc))
+    return redirect("external-datasource-edit", datasource_id=datasource_id)
+
+
+@login_required
+@require_POST
+def external_datasource_ldap_attributes_view(request: HttpRequest) -> JsonResponse:
+    if request.user.readonly:
+        return JsonResponse({"error": "This user has readonly access."}, status=403)
+    try:
+        payload_in = json.loads(request.body or b"{}")
+    except (ValueError, TypeError):
+        return JsonResponse({"error": "Invalid request body"}, status=400)
+
+    payload: dict[str, Any] = {}
+    if payload_in.get("ldap_source_id"):
+        source = get_ldap_source(*_creds(request), int(payload_in["ldap_source_id"]))
+        if source is None:
+            return JsonResponse({"error": "LDAP source not found"}, status=404)
+        payload["ldap_source_id"] = source.id
+    else:
+        payload["ldap_hostname"] = payload_in.get("ldap_hostname")
+        payload["ldap_port"] = int(payload_in.get("ldap_port") or 389)
+        payload["ldap_protocol"] = payload_in.get("ldap_protocol") or "ldap"
+        payload["ldap_verify_certs"] = bool(payload_in.get("ldap_verify_certs", True))
+        payload["ldap_bind_dn"] = payload_in.get("ldap_bind_dn") or None
+        payload["ldap_bind_password"] = payload_in.get("ldap_bind_password") or None
+        payload["ldap_base_dn"] = payload_in.get("ldap_base_dn")
+        payload["ldap_filter"] = payload_in.get("ldap_filter") or "(objectClass=person)"
+
+    try:
+        attributes = api_request(*_creds(request), "POST", "/v1/external-datasources/ldap-attributes", payload=payload)
+        return JsonResponse({"attributes": attributes})
+    except ServiceError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
 
 
 @login_required

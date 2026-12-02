@@ -1,0 +1,138 @@
+{% extends 'webui/base.html' %}
+{% block title %}{% if datasource %}Edit{% else %}New{% endif %} External Datasource · TuxCMDB{% endblock %}
+{% block page_title %}{% if datasource %}Edit External Datasource{% else %}Create External Datasource{% endif %}{% endblock %}
+{% block content %}
+<div class="row">
+  <div class="col-lg-8">
+    <div class="card shadow-sm">
+      <div class="card-header py-2"><h5 class="mb-0">External Datasource Form</h5></div>
+      <div class="card-body">
+        <form method="post">
+          {% csrf_token %}
+          <div class="row">
+            <div class="col-md-8 form-group">
+              <label>Name</label>
+              {{ form.name }}
+            </div>
+            <div class="col-md-4 form-group">
+              <label>Cache TTL (seconds)</label>
+              {{ form.cache_ttl_seconds }}
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Source type</label>
+            <div class="d-flex flex-column gap-1">
+              {% for radio in form.source_type %}
+              <div class="form-check">
+                {{ radio.tag }}
+                <label class="form-check-label" for="{{ radio.id_for_label }}">{{ radio.choice_label }}</label>
+              </div>
+              {% endfor %}
+            </div>
+          </div>
+
+          <div class="form-group js-source-type-section" data-source-type="url" hidden>
+            <label>URL</label>
+            {{ form.url }}
+            <div class="checkbox-row mt-1">
+              <label>{{ form.verify_ssl }} Verify SSL certificates</label>
+            </div>
+            <small class="text-muted">The URL must return a flat list of values (JSON array, or newline/comma separated text).</small>
+          </div>
+
+          <div class="form-group js-source-type-section" data-source-type="file" hidden>
+            <label>File path</label>
+            {{ form.file_path }}
+            <small class="text-muted">Local path on the API server, read as newline-separated values.</small>
+          </div>
+
+          <div class="form-group js-source-type-section" data-source-type="script" hidden>
+            <label>Interpreter</label>
+            {{ form.script_interpreter }}
+            <label class="mt-2">Mode</label>
+            <div class="d-flex gap-3">
+              {% for radio in form.script_mode %}
+              <div class="form-check">
+                {{ radio.tag }}
+                <label class="form-check-label" for="{{ radio.id_for_label }}">{{ radio.choice_label }}</label>
+              </div>
+              {% endfor %}
+            </div>
+            <label class="mt-2">Inline script</label>
+            {{ form.script_code }}
+            <label class="mt-2">Script path (when mode is "Script file path")</label>
+            {{ form.script_path }}
+            <small class="text-muted">The script's stdout lines become the allowed value list. Disabled by default; an operator must opt in via <code>allow_external_datasource_scripts</code> in the API config.</small>
+          </div>
+
+          <div class="form-group js-source-type-section" data-source-type="ldap" hidden>
+            <label>Existing LDAP/AD source</label>
+            {{ form.ldap_source_id }}
+            <small class="text-muted d-block mb-2">Select an existing source to reuse its connection, or fill in custom credentials below.</small>
+            <div class="row">
+              <div class="col-md-6 form-group">
+                <label>Hostname</label>
+                {{ form.ldap_hostname }}
+              </div>
+              <div class="col-md-3 form-group">
+                <label>Port</label>
+                {{ form.ldap_port }}
+              </div>
+              <div class="col-md-3 form-group">
+                <label>Protocol</label>
+                {{ form.ldap_protocol }}
+              </div>
+            </div>
+            <div class="checkbox-row mb-2">
+              <label>{{ form.ldap_verify_certs }} Verify certificates</label>
+            </div>
+            <div class="form-group">
+              <label>Bind DN</label>
+              {{ form.ldap_bind_dn }}
+            </div>
+            <div class="form-group">
+              <label>Bind password {% if datasource and datasource.config.bind_password_set %}<span class="text-muted">(leave blank to keep current)</span>{% endif %}</label>
+              {{ form.ldap_bind_password }}
+            </div>
+            <div class="form-group">
+              <label>Base DN</label>
+              {{ form.ldap_base_dn }}
+            </div>
+            <div class="form-group">
+              <label>Filter</label>
+              {{ form.ldap_filter }}
+            </div>
+            <div class="form-group">
+              <label>Attribute to pull as the value list</label>
+              <div class="d-flex gap-2">
+                {{ form.ldap_attribute }}
+                <button id="discoverLdapAttributesBtn" class="btn btn-default text-nowrap" type="button">Discover attributes</button>
+              </div>
+              <datalist id="ldapAttributeOptions"></datalist>
+              <p id="ldapAttributeDiscoveryStatus" class="form-text text-muted" hidden></p>
+            </div>
+          </div>
+
+          {% if datasource.cached_values %}
+          <div class="form-group">
+            <label>Current cached values ({{ datasource.cached_values|length }})</label>
+            <p class="text-muted">{{ datasource.cached_values|join:", " }}</p>
+          </div>
+          {% endif %}
+          {% if datasource.last_error %}
+          <div class="form-group">
+            <p class="text-danger">Last error: {{ datasource.last_error }}</p>
+          </div>
+          {% endif %}
+
+          <div class="button-row">
+            <button class="btn btn-accent" type="submit" {% if request.user.readonly %}disabled{% endif %}>Save</button>
+            <a class="btn btn-default" href="{% url 'external-datasources' %}">Cancel</a>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
