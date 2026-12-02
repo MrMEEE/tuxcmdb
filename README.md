@@ -1,6 +1,6 @@
 # TuxCMDB
 
-**Current version:** 0.3.15
+**Current version:** 0.3.16
 
 A simple Content Management Database for servers, switches, and other infrastructure components.
 
