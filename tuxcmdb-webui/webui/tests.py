@@ -119,6 +119,38 @@ class AssetListFieldsTests(TestCase):
         self.assertEqual(preference.selected_attributes, ["cpus"])
         self.assertContains(response, "Unknown attribute")
 
+    def test_custom_columns_are_sortable(self):
+        AssetListPreference.objects.create(username="alice", selected_attributes=["memory_gb"])
+        client = Client()
+        self._login(client, "alice")
+
+        def api_request(_username, _password, method, path, **_kwargs):
+            if method == "GET" and path == "/v1/attributes":
+                return self.attribute_catalog
+            if method == "GET" and path == "/v1/datatypes":
+                return []
+            if method == "GET" and path == "/v1/operatingsystems":
+                return []
+            if method == "GET" and path == "/v1/assets/merge-candidates":
+                return []
+            if method == "GET" and path == "/v1/assets":
+                return [
+                    {"id": 1, "assetname": "b-host", "approved": 2, "active": True,
+                     "attributes": [{"name": "memory_gb", "value": "32"}]},
+                    {"id": 2, "assetname": "a-host", "approved": 2, "active": True,
+                     "attributes": [{"name": "memory_gb", "value": "16"}]},
+                ]
+            raise AssertionError(f"Unexpected API request: {method} {path}")
+
+        with patch("webui.views.api_request", side_effect=api_request), patch(
+            "webui.views._get_vm_mappings", return_value={}
+        ):
+            response = client.get(reverse("assets"), {"sort_by": "memory_gb", "sort_dir": "asc"})
+        self.assertEqual(response.status_code, 200)
+        page = response.content.decode()
+        self.assertIn('data-sort-field="memory_gb"', page)
+        self.assertLess(page.find("a-host"), page.find("b-host"))
+
 
 class _FakeLdapSource:
     def __init__(self, id_, name):

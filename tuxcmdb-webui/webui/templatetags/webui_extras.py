@@ -19,3 +19,12 @@ def asset_url(context: dict, path: str) -> str:
     if context.get("use_agents_static"):
         return reverse("agents-asset", args=[path])
     return static(path)
+
+
+@register.filter
+def dict_get(mapping: dict, key: str):
+    """Look up a dict value by a key that may contain characters template dot-lookup can't parse (spaces, hyphens)."""
+    try:
+        return mapping.get(key)
+    except AttributeError:
+        return None

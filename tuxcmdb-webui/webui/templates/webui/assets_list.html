@@ -1,4 +1,5 @@
 {% extends 'webui/base.html' %}
+{% load webui_extras %}
 {% block title %}Assets · TuxCMDB{% endblock %}
 {% block page_title %}Assets{% endblock %}
 {% block content %}
@@ -81,14 +82,16 @@
       <thead>
         <tr>
           <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="assets-filters" data-sort-field="{{ sort_links.assetname.field }}" data-sort-dir="{{ sort_links.assetname.next_dir }}">Assetname {{ sort_links.assetname.indicator }}</button></th>
-          <th>Approved</th>
+          <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="assets-filters" data-sort-field="{{ sort_links.approved.field }}" data-sort-dir="{{ sort_links.approved.next_dir }}">Approved {{ sort_links.approved.indicator }}</button></th>
           <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="assets-filters" data-sort-field="{{ sort_links.active.field }}" data-sort-dir="{{ sort_links.active.next_dir }}">Active {{ sort_links.active.indicator }}</button></th>
-          {% if show_last_checkin %}<th>Last checkin</th>{% endif %}
-          {% if show_agent_version %}<th>Agent version</th>{% endif %}
+          {% if show_last_checkin %}<th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="assets-filters" data-sort-field="{{ sort_links.last_checkin_at.field }}" data-sort-dir="{{ sort_links.last_checkin_at.next_dir }}">Last checkin {{ sort_links.last_checkin_at.indicator }}</button></th>{% endif %}
+          {% if show_agent_version %}<th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="assets-filters" data-sort-field="{{ sort_links.agent_version.field }}" data-sort-dir="{{ sort_links.agent_version.next_dir }}">Agent version {{ sort_links.agent_version.indicator }}</button></th>{% endif %}
           <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="assets-filters" data-sort-field="{{ sort_links.attributes_count.field }}" data-sort-dir="{{ sort_links.attributes_count.next_dir }}">Attributes {{ sort_links.attributes_count.indicator }}</button></th>
           <th>VM Mapped</th>
           {% for field in selected_fields %}
-          <th>{{ field }}</th>
+          {% with link=sort_links|dict_get:field %}
+          <th><button class="btn btn-link p-0 js-sort-trigger" type="button" data-sort-form="assets-filters" data-sort-field="{{ link.field }}" data-sort-dir="{{ link.next_dir }}">{{ field }} {{ link.indicator }}</button></th>
+          {% endwith %}
           {% endfor %}
           <th></th>
         </tr>

@@ -500,6 +500,20 @@ def _asset_custom_field_values(asset: dict[str, Any], selected_fields: list[str]
     ]
 
 
+def _asset_field_sort_value(asset: dict[str, Any], field_name: str) -> str:
+    """Sortable string for a user-chosen custom attribute column (joins allow_multiple values like the display does)."""
+    values = [
+        str(item.get("value")).strip()
+        for item in asset.get("attributes") or []
+        if isinstance(item, dict)
+        and str(item.get("name") or "").strip().lower() == field_name
+        and item.get("value") is not None
+        and str(item.get("value")).strip()
+    ]
+    return " · ".join(values).lower()
+
+
+
 def _asset_export_row(asset: dict[str, Any], attribute_columns: list[str]) -> list[str]:
     values_by_name: dict[str, list[str]] = {name: [] for name in attribute_columns}
     for item in asset.get("attributes") or []:
@@ -1509,16 +1523,17 @@ def assets_view(request: HttpRequest) -> HttpResponse:
         filtered_assets.append(item)
 
     assets = filtered_assets
-    assets = _sort_items(
-        assets,
-        sort_by,
-        sort_dir,
-        {
-            "assetname": lambda item: str(item.get("assetname") or "").lower(),
-            "active": lambda item: 1 if item.get("active") else 0,
-            "attributes_count": lambda item: len(item.get("attributes", [])),
-        },
-    )
+    sort_key_map: dict[str, Any] = {
+        "assetname": lambda item: str(item.get("assetname") or "").lower(),
+        "active": lambda item: 1 if item.get("active") else 0,
+        "attributes_count": lambda item: len(item.get("attributes", [])),
+        "approved": lambda item: int(item.get("approved", APPROVAL_NOT_PENDING)),
+        "last_checkin_at": lambda item: str(item.get("last_checkin_at") or ""),
+        "agent_version": lambda item: str(item.get("agent_version") or "").lower(),
+    }
+    for field_name in selected_fields:
+        sort_key_map[field_name] = lambda item, _name=field_name: _asset_field_sort_value(item, _name)
+    assets = _sort_items(assets, sort_by, sort_dir, sort_key_map)
     show_last_checkin = any(asset.get("last_checkin_at") for asset in assets)
     show_agent_version = any(asset["agent_version"] for asset in assets)
 
@@ -1565,7 +1580,10 @@ def assets_view(request: HttpRequest) -> HttpResponse:
                 "sort_dir": sort_dir,
                 "show_inactive": show_inactive,
             },
-            "sort_links": _sort_link_data(base_params, sort_by, sort_dir, ["assetname", "active", "attributes_count"]),
+            "sort_links": _sort_link_data(
+                base_params, sort_by, sort_dir,
+                ["assetname", "active", "attributes_count", "approved", "last_checkin_at", "agent_version", *selected_fields],
+            ),
             "export_current_params": _query_string({"q": filter_query, "show_inactive": "1" if show_inactive else ""}),
             "pagination": {
                 "page": page,
